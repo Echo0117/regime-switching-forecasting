@@ -97,7 +97,7 @@ def agaci_intervals(
             ds["device"], bidirection=ds["bidirection"],
         )
 
-        _, _, testOriginal, _, _, _, _ = forecast(
+        _, _, testOriginal, _, _, _, _, _ = forecast(
             model,
             ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"],
@@ -106,6 +106,7 @@ def agaci_intervals(
             ds["RawDataOriginal"],
             remove_mean=ds["remove_mean"],
             remove_residual=ds["remove_residual"],
+            dataname=ds.get("dataname"),
         )
 
         y_true_tail = np.asarray(testOriginal, dtype=float)
@@ -129,7 +130,11 @@ def agaci_intervals(
     eta = float(getattr(args, 'agaci_eta', 0.1))
     use_gradient = bool(getattr(args, 'agaci_gradient', True))
     lr_schedule = str(getattr(args, 'agaci_lr_schedule', 'constant'))
-    coverage_loss = bool(getattr(args, 'agaci_coverage_loss', True))
+    # Default False = the AgACI of Zaffran et al. (2022): lower/upper bounds
+    # aggregated independently under pinball-loss BOA (paper Eq. 10). The
+    # coverage_loss=True path is a different shared-weight interval-score
+    # aggregator and must be opted into explicitly.
+    coverage_loss = bool(getattr(args, 'agaci_coverage_loss', False))
     width_penalty = float(getattr(args, 'agaci_width_penalty', 0.1))
 
     print(f"  [AgACI] experts={y_lowers_experts.shape[0]}, T={y_lowers_experts.shape[1]}, "
@@ -210,7 +215,7 @@ def run_other_cp_methods(
             )
 
         # Get forecasts
-        _, testForecast_mean, testOriginal, _, _, _, _ = forecast(
+        _, testForecast_mean, testOriginal, _, _, _, _, _ = forecast(
             model,
             ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"],
@@ -219,6 +224,7 @@ def run_other_cp_methods(
             ds["RawDataOriginal"],
             remove_mean=ds["remove_mean"],
             remove_residual=ds["remove_residual"],
+            dataname=ds.get("dataname"),
         )
 
         # Extract predictions and ground truth
@@ -242,7 +248,31 @@ def run_other_cp_methods(
         if test_size_eff == 0:
             raise ValueError("test_len must be > train_size for DS3M.")
 
-        m = T0 // 2  # Half/half split for train/calibration
+        # Absolute residuals over the whole tail (target coordinate).
+        col = target_dim if D > 1 else 0
+        yhat_col = y_hat_tail[:, col] if y_hat_tail.ndim > 1 else y_hat_tail
+        ytrue_col = y_true_tail[:, col] if y_true_tail.ndim > 1 else y_true_tail
+        res_all = np.abs(ytrue_col - yhat_col)
+
+        def _conf_q(res):
+            """Split-conformal quantile with finite-sample correction (Eq. 7)."""
+            n = len(res)
+            if n == 0:
+                return 0.0
+            level = min(1.0, (1 - args.alpha) * (1 + 1.0 / n))
+            return float(np.quantile(res, level))
+
+        # Split CP (Lei et al. 2018): a FIXED held-out calibration set — the first
+        # T0 residuals of the tail, which precede every test point — yields a single
+        # fixed quantile applied to all test points (proper split conformal).
+        q_cp_fixed = _conf_q(res_all[:T0])
+
+        # EnbPI (Xu & Xie 2021) conformal step for a single fixed forecaster:
+        # sliding window of the w most recent residuals, empirical (1-alpha)
+        # quantile, advanced online. (The bootstrap-ensemble/LOO part of EnbPI is
+        # not applicable to a single DS3M forecaster.)
+        w_enb = T0
+        z_g = norm.ppf(1 - args.alpha / 2)
 
         # Initialize outputs for each method
         results = {}
@@ -250,62 +280,27 @@ def run_other_cp_methods(
             y_lowers = np.empty(test_size_eff, dtype=float)
             y_uppers = np.empty(test_size_eff, dtype=float)
 
-            # Rolling window over test set
             for j in range(test_size_eff):
-                cal_lo = j + m
-                cal_hi = j + 2*m
                 t_test = j + T0
+                y_pred = float(yhat_col[t_test])
 
-                # Extract calibration data
-                y_pred_cal = y_hat_tail[cal_lo:cal_hi, :] if D > 1 else y_hat_tail[cal_lo:cal_hi].reshape(-1, 1)
-                y_true_cal = y_true_tail[cal_lo:cal_hi, :]
-
-                # Compute residuals
-                res_cal = np.abs(y_true_cal[:, target_dim] - y_pred_cal[:, target_dim])
-
-                # Test point prediction
-                y_pred = float(y_hat_tail[t_test, target_dim] if D > 1 else y_hat_tail[t_test])
-
-                # Apply different conformal methods
                 if method == "Gaussian":
-                    # Gaussian interval: mean ± z * std
-                    window = norm.ppf(1 - args.alpha/2) * np.std(res_cal)
-                    y_lowers[j] = y_pred - window
-                    y_uppers[j] = y_pred + window
+                    # Rolling residual standard deviation over the recent window.
+                    lo = max(0, t_test - T0)
+                    window = z_g * np.std(res_all[lo:t_test])
 
                 elif method == "CP":
-                    # Standard Conformal Prediction
-                    window = np.quantile(res_cal, (1 - args.alpha) * (1 + 1/len(res_cal)))
-                    y_lowers[j] = y_pred - window
-                    y_uppers[j] = y_pred + window
+                    window = q_cp_fixed
 
                 elif method in ["EnbPI", "EnbPI_Mean"]:
-                    # Residual-bootstrap EnbPI for DS3M
-                    # Instead of training B models, we bootstrap the residuals
-                    B = 50  # Number of bootstrap samples
-                    use_mean = (method == "EnbPI_Mean")
+                    lo = max(0, t_test - w_enb)
+                    window = _conf_q(res_all[lo:t_test])
 
-                    # Bootstrap residuals to create B quantile estimates
-                    bootstrap_quantiles = []
-                    for b in range(B):
-                        # Resample residuals with replacement
-                        boot_idx = np.random.choice(len(res_cal), size=len(res_cal), replace=True)
-                        res_boot = res_cal[boot_idx]
+                else:
+                    window = 0.0
 
-                        # Compute quantile for this bootstrap sample
-                        q_boot = np.quantile(res_boot, (1 - args.alpha) * (1 + 1/len(res_boot)))
-                        bootstrap_quantiles.append(q_boot)
-
-                    # Aggregate bootstrap quantiles
-                    if use_mean:
-                        # EnbPI_Mean: use mean of bootstrap quantiles
-                        window = np.mean(bootstrap_quantiles)
-                    else:
-                        # EnbPI: use quantile of bootstrap quantiles (more conservative)
-                        window = np.quantile(bootstrap_quantiles, 1 - args.alpha)
-
-                    y_lowers[j] = y_pred - window
-                    y_uppers[j] = y_pred + window
+                y_lowers[j] = y_pred - window
+                y_uppers[j] = y_pred + window
 
             results[method] = (y_lowers, y_uppers)
 

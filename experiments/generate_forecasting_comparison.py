@@ -34,71 +34,79 @@ from experiments.competitor_models import (
 )
 
 # Output directory - save to overleaf_upload
-OUTPUT_DIR = Path("overleaf_upload/figures/task1_prediction")
+OUTPUT_DIR = Path("output/task1_forecasting")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Dataset configurations - matching ds3m_utils.py parameters
+# IMPORTANT: 'dim' must match DS3M's target_dim so baselines and DS3M
+# compare the SAME dimension.  DS3M uses predict_dim-1 for multi-dim
+# datasets (see ds3m_utils.py load_ds3m_data).  For single-dim datasets
+# predict_dim=1 so target_dim=0.
+def _ds3m_target_dim(predict_dim):
+    """Return the target_dim that DS3M uses: predict_dim-1 for multi-dim, 0 for single."""
+    return predict_dim - 1 if predict_dim > 1 else 0
+
 DATASET_CONFIG = {
     'Toy': {
         'test_len': 500,
         'lags': 20,
-        'dim': 0,
+        'dim': _ds3m_target_dim(1),        # 0
         'predict_dim': 1,
         'description': 'Synthetic regime-switching'
     },
     'Electricity': {
         'test_len': 320,
         'lags': 14,
-        'dim': 0,
+        'dim': _ds3m_target_dim(48),       # 47
         'predict_dim': 48,
         'description': 'French electricity load'
     },
     'Hangzhou': {
         'test_len': 540,
         'lags': 12,
-        'dim': 0,
+        'dim': _ds3m_target_dim(80),       # 79
         'predict_dim': 80,
         'description': 'Hangzhou metro traffic'
     },
     'Lorenz': {
         'test_len': 1000,
         'lags': 5,
-        'dim': 0,
+        'dim': _ds3m_target_dim(10),       # 9
         'predict_dim': 10,
         'description': 'Lorenz attractor'
     },
     'Pacific': {
         'test_len': 60,
         'lags': 24,
-        'dim': 0,
+        'dim': _ds3m_target_dim(2520),     # 2519
         'predict_dim': 2520,
         'description': 'Pacific SST'
     },
     'Seattle': {
         'test_len': 1440,
         'lags': 12,
-        'dim': 0,
+        'dim': _ds3m_target_dim(323),      # 322
         'predict_dim': 323,
         'description': 'Seattle traffic speed'
     },
     'Sleep': {
         'test_len': 800,
         'lags': 20,
-        'dim': 0,
+        'dim': _ds3m_target_dim(1),        # 0
         'predict_dim': 1,
         'description': 'Sleep respiration'
     },
     'Unemployment': {
         'test_len': 240,
         'lags': 6,
-        'dim': 0,
+        'dim': _ds3m_target_dim(1),        # 0
         'predict_dim': 1,
         'description': 'US unemployment rate'
     },
     'Pernod': {
         'test_len': 80,
         'lags': 4,
-        'dim': 0,
+        'dim': _ds3m_target_dim(1),        # 0
         'predict_dim': 1,
         'description': 'Pernod sales volume'
     },
@@ -201,7 +209,7 @@ def clean_series(y):
     return y
 
 
-def create_lag_features(data, lags, multidim=False):
+def create_lag_features(data, lags, multidim=False, target_dim=0):
     """
     Create lag feature matrix.
 
@@ -213,7 +221,9 @@ def create_lag_features(data, lags, multidim=False):
         Number of lags
     multidim : bool
         If True, treat each dimension as a separate target (multi-output)
-        If False, use only first dimension or flatten to 1D
+        If False, use target_dim column
+    target_dim : int
+        Which dimension to use when multidim=False and data is 2D
 
     Returns
     -------
@@ -225,9 +235,10 @@ def create_lag_features(data, lags, multidim=False):
     data = np.asarray(data)
 
     if not multidim:
-        # Single-dimensional: flatten or take first column
+        # Single-dimensional: use target_dim column (not hardcoded 0)
         if data.ndim > 1:
-            data = data[:, 0]  # Take first dimension
+            target_dim = min(target_dim, data.shape[1] - 1)
+            data = data[:, target_dim]
         data = data.flatten()
         N = len(data) - lags
         if N <= 0:
@@ -338,8 +349,8 @@ def run_comparison(
     verbose=True,
     test_extra=0,
     gp_max_lags=12,
-    use_ds3m_target=False,
-    ds3m_target_datasets=None,
+    use_ds3m_target=False,       # DEPRECATED: dim now always matches DS3M
+    ds3m_target_datasets=None,   # DEPRECATED: dim now always matches DS3M
     ds3m_force_new=False,
     pernod_test_len=None,
     dim_overrides=None,
@@ -367,19 +378,15 @@ def run_comparison(
         print(f"  Error loading data: {e}")
         return None
 
-    # Handle multi-dimensional data
-    ds3m_target_datasets = set(ds3m_target_datasets or [])
+    # Handle target dimension selection
+    # dim from DATASET_CONFIG now matches DS3M's target_dim by default
     dim_overrides = dim_overrides or {}
-    use_ds3m_target_for_dataset = use_ds3m_target or (dataname in ds3m_target_datasets)
-    if raw_data.ndim > 1 and use_ds3m_target_for_dataset:
-        pred_dim = int(config.get("predict_dim", raw_data.shape[1]))
-        dim = max(0, min(pred_dim - 1, raw_data.shape[1] - 1))
-        if verbose and dim != config['dim']:
-            print(f"  Using DS3M target_dim override: {dim}")
     if raw_data.ndim > 1 and dataname in dim_overrides:
         dim = max(0, min(int(dim_overrides[dataname]), raw_data.shape[1] - 1))
-        if verbose and dim != config['dim']:
-            print(f"  Using dim override: {dim}")
+        if verbose:
+            print(f"  Using dim override: {dim} (config default was {config['dim']})")
+    if verbose:
+        print(f"  Target dimension: {dim} (predict_dim={config['predict_dim']})")
 
     # Prepare data: multi-dimensional or single-dimensional
     if use_multidim and raw_data.ndim > 1:
@@ -389,19 +396,21 @@ def run_comparison(
         print(f"  Data shape: {y_data.shape}")
         print(f"  Multi-dimensional mode: {output_dim} dimensions")
     else:
-        # Single-dimensional mode: extract one dimension
+        # Single-dimensional mode: extract target dimension (matches DS3M's target_dim)
         if raw_data.ndim > 1:
-            y_1d = raw_data[:, dim].flatten()
+            actual_dim = min(dim, raw_data.shape[1] - 1)
+            y_1d = raw_data[:, actual_dim].flatten()
         else:
             y_1d = raw_data.flatten()
+            actual_dim = 0
         y_data = clean_series(y_1d)
         output_dim = 1
         print(f"  Data shape: {raw_data.shape if raw_data.ndim > 1 else len(raw_data)}")
-        print(f"  Using dimension: {dim}, Total length: {len(y_data)}")
+        print(f"  Single-dim mode: dim={actual_dim}, Total length: {len(y_data)}")
 
     # Create lag features
     try:
-        X, y = create_lag_features(y_data, lags, multidim=use_multidim)
+        X, y = create_lag_features(y_data, lags, multidim=use_multidim, target_dim=dim)
     except ValueError as e:
         print(f"  Error creating features: {e}")
         return None
@@ -575,9 +584,11 @@ def run_comparison(
 
         results['predictions']['DS3M'] = pred
 
-        # DS3M predicts single dimension, so compare against that dimension only
-        if use_multidim and y_test_ds3m.ndim > 1:
-            y_test_ds3m = y_test_ds3m[:, dim]
+        # DS3M always predicts a single dimension (target_dim).
+        # Compare against that same dimension for fair evaluation.
+        if y_test_ds3m.ndim > 1:
+            td = min(dim, y_test_ds3m.shape[1] - 1)
+            y_test_ds3m = y_test_ds3m[:, td]
         results['metrics']['DS3M'] = compute_metrics(y_test_ds3m, pred)
 
         # Also load full-dimensional RMSE from cache (DS3M's original evaluation)
@@ -618,10 +629,17 @@ def plot_professional_comparison(results, dataname, plot_range=200):
         print(f"  No predictions for {dataname}")
         return None
 
-    # Handle multi-dimensional data: average across dimensions for plotting
+    # Handle multi-dimensional data for plotting
+    dim_info = results.get('dim', 0)
     if y_true.ndim > 1:
-        y_true_plot = y_true.mean(axis=1)
-        print(f"  Multi-dim data: averaging {y_true.shape[1]} dimensions for plotting")
+        # When data is multi-dim, plot the target dimension (not average)
+        # so that plot and metrics are consistent.
+        if dim_info < y_true.shape[1]:
+            y_true_plot = y_true[:, dim_info]
+            print(f"  Multi-dim data: plotting dim={dim_info} (not average) for consistency with metrics")
+        else:
+            y_true_plot = y_true[:, 0]
+            print(f"  Multi-dim data: dim={dim_info} out of range, falling back to dim=0")
     else:
         y_true_plot = y_true
 
@@ -629,7 +647,10 @@ def plot_professional_comparison(results, dataname, plot_range=200):
     predictions_plot = {}
     for model, pred in predictions.items():
         if pred.ndim > 1:
-            predictions_plot[model] = pred.mean(axis=1)
+            if dim_info < pred.shape[1]:
+                predictions_plot[model] = pred[:, dim_info]
+            else:
+                predictions_plot[model] = pred[:, 0]
         else:
             predictions_plot[model] = pred
 
@@ -711,9 +732,12 @@ def plot_professional_comparison(results, dataname, plot_range=200):
     # X-axis label
     axes[-1].set_xlabel('Time Step (t)', fontsize=11)
 
-    # Title
+    # Title — include target dimension for transparency
     description = config.get('description', dataname)
-    fig.suptitle(f'{dataname}: Forecasting Comparison\n{description}',
+    dim_info = results.get('dim', 0)
+    predict_dim = config.get('predict_dim', 1)
+    dim_label = f" (dim={dim_info}/{predict_dim})" if predict_dim > 1 else ""
+    fig.suptitle(f'{dataname}: Forecasting Comparison{dim_label}\n{description}',
                  fontsize=13, fontweight='bold', y=1.02)
 
     # Save
@@ -936,20 +960,12 @@ def scan_ds3m_dims(datasets, top_k=5, metric="RMSE"):
         if y_true.ndim == 1:
             y_true = y_true[:, None]
 
-        # Apply offset correction for remove_residual datasets (like Seattle)
-        remove_residual = res.get("remove_residual", False)
-
         d_max = min(y_pred.shape[1], y_true.shape[1])
         scores = []
         for d in range(d_max):
             pred_d = y_pred[:, d].copy()
             true_d = y_true[:, d]
-            # Apply offset correction if needed
-            if remove_residual:
-                offset = pred_d.mean() - true_d.mean()
-                y_range = true_d.max() - true_d.min()
-                if y_range > 0 and abs(offset) > 0.1 * y_range:
-                    pred_d = pred_d - offset
+            # NOTE: offset correction removed — alignment bug in forecast() is now fixed
             m = compute_metrics(true_d, pred_d)
             scores.append((d, m.get(metric, np.nan), m))
 
@@ -957,7 +973,7 @@ def scan_ds3m_dims(datasets, top_k=5, metric="RMSE"):
         scores = [s for s in scores if np.isfinite(s[1])]
         scores.sort(key=lambda x: x[1], reverse=reverse)
 
-        print(f"\n{dataname}: best dims by {metric}" + (" (offset-corrected)" if remove_residual else ""))
+        print(f"\n{dataname}: best dims by {metric}")
         for d, val, m in scores[:max(1, top_k)]:
             print(f"  dim={d:4d} | RMSE={m['RMSE']:.4f} MAE={m['MAE']:.4f} "
                   f"MAPE={m['MAPE']:.2f}% R2={m['R2']:.4f}")
@@ -966,9 +982,8 @@ def scan_ds3m_dims(datasets, top_k=5, metric="RMSE"):
 def main():
     parser = argparse.ArgumentParser(description="Task 1: Forecasting Comparison")
     parser.add_argument("--datasets", nargs="+",
-                        default=["Toy", "Electricity", "Hangzhou", "Lorenz",
-                                 "Pacific", "Seattle", "Sleep", "Unemployment", "Pernod"],
-                        help="Datasets to evaluate")
+                        default=["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
+                        help="Datasets to evaluate (Pernod requires proprietary data; pass it explicitly if available)")
     parser.add_argument("--device", type=str, default="cpu",
                         help="Device (cpu or cuda)")
     parser.add_argument("--plot-range", type=int, default=200,

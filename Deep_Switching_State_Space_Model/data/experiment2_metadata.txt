@@ -1,0 +1,35 @@
+Experiment 2: AR(1) Time Series with Controlled Variance - Metadata
+================================================================================
+
+Following Marianne's requirement:
+'one switch. Before a time series with homogeneous variance v_1, after v_2.'
+
+Total test sets generated: 16
+Training set: First 1500 points (from original Toy)
+Test length (T): 500
+Switch index (within test): 250
+Mean before switch (mean1): -20.0
+Mean after switch (mean2): 2.0
+Variance levels: [0.5, 1.0, 2.0, 3.0]
+Model type: AR
+AR(1) coefficient: 0.5 (temporal autocorrelation)
+Model: y_t = μ + 0.5(y_{t-1} - μ) + ε_t
+
+Directories:
+--------------------------------------------------------------------------------
+Toy_exp2_V1_0.5_V2_0.5_ar_mean-20_2: V1=0.5, V2=0.5
+Toy_exp2_V1_0.5_V2_1.0_ar_mean-20_2: V1=0.5, V2=1.0
+Toy_exp2_V1_0.5_V2_2.0_ar_mean-20_2: V1=0.5, V2=2.0
+Toy_exp2_V1_0.5_V2_3.0_ar_mean-20_2: V1=0.5, V2=3.0
+Toy_exp2_V1_1.0_V2_0.5_ar_mean-20_2: V1=1.0, V2=0.5
+Toy_exp2_V1_1.0_V2_1.0_ar_mean-20_2: V1=1.0, V2=1.0
+Toy_exp2_V1_1.0_V2_2.0_ar_mean-20_2: V1=1.0, V2=2.0
+Toy_exp2_V1_1.0_V2_3.0_ar_mean-20_2: V1=1.0, V2=3.0
+Toy_exp2_V1_2.0_V2_0.5_ar_mean-20_2: V1=2.0, V2=0.5
+Toy_exp2_V1_2.0_V2_1.0_ar_mean-20_2: V1=2.0, V2=1.0
+Toy_exp2_V1_2.0_V2_2.0_ar_mean-20_2: V1=2.0, V2=2.0
+Toy_exp2_V1_2.0_V2_3.0_ar_mean-20_2: V1=2.0, V2=3.0
+Toy_exp2_V1_3.0_V2_0.5_ar_mean-20_2: V1=3.0, V2=0.5
+Toy_exp2_V1_3.0_V2_1.0_ar_mean-20_2: V1=3.0, V2=1.0
+Toy_exp2_V1_3.0_V2_2.0_ar_mean-20_2: V1=3.0, V2=2.0
+Toy_exp2_V1_3.0_V2_3.0_ar_mean-20_2: V1=3.0, V2=3.0

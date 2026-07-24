@@ -28,7 +28,7 @@ if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
 # Output directory
-OUTPUT_DIR = Path("overleaf_upload/figures/task2_cpd")
+OUTPUT_DIR = Path("output/task2_cpd")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Custom low-saturation red-blue colormap
@@ -358,12 +358,13 @@ def run_task2_for_dataset(dataname, args):
                 ds["device"], bidirection=ds.get("bidirection", False),
             )
 
-            res, y_pred, y_true, size, d_argmax, uq, lq = forecast(
+            res, y_pred, y_true, size, d_argmax, uq, lq, _ = forecast(
                 model, ds["testX"], ds["testY"],
                 ds["moments"], ds["d_dim"], ds["means"], ds["trend"],
                 ds["test_len"], ds["freq"], ds["RawDataOriginal"],
                 remove_mean=ds["remove_mean"],
                 remove_residual=ds["remove_residual"],
+                dataname=ds.get("dataname"),
             )
 
             ds3m_result = {
@@ -665,8 +666,8 @@ def create_summary_table(results):
 def main():
     parser = argparse.ArgumentParser(description="Task 2: CPD Comparison")
     parser.add_argument("--datasets", nargs="+",
-                        default=["Toy", "Sleep", "Unemployment", "Electricity", "Lorenz"],
-                        help="Datasets to process")
+                        default=["Toy_og", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
+                        help="Datasets to process (Pernod requires proprietary data; pass it explicitly if available)")
     parser.add_argument("--ruptures-penalty", type=float, default=None,
                         help="Ruptures penalty (auto if None)")
     parser.add_argument("--ruptures-min-size", type=int, default=5,

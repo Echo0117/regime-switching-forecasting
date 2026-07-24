@@ -20,12 +20,25 @@ if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
 
+# Cache alignment version — bump this whenever the forecast() alignment
+# logic changes (e.g., Seattle trend fix) to invalidate stale caches.
+_CACHE_ALIGNMENT_VERSION = 3  # v1 = original (Seattle bug), v2 = unified trend fix, v3 = add d_probs
+
 CACHE_DIR = Path("cached_forecasts")
 CACHE_DIR.mkdir(exist_ok=True)
 
 
 def cache_path(problem: str) -> Path:
-    """generate the cache file path for the dataset"""
+    """Generate the cache file path for the dataset.
+
+    Includes alignment version in the filename so that stale caches
+    from a previous alignment logic are automatically bypassed.
+    """
+    return CACHE_DIR / f"{problem}_ds3m_forecast_v{_CACHE_ALIGNMENT_VERSION}.npz"
+
+
+def _legacy_cache_path(problem: str) -> Path:
+    """Old cache path without version — used to detect stale caches."""
     return CACHE_DIR / f"{problem}_ds3m_forecast.npz"
 
 
@@ -58,16 +71,36 @@ def save_forecast(result_dict: dict, problem: str) -> None:
         remove_residual=result_dict.get("remove_residual", False),
         trend=result_dict.get("trend", None),
         z_true=result_dict.get("z_true", None),
+        d_probs=result_dict.get("d_probs", None),
+        cache_alignment_version=_CACHE_ALIGNMENT_VERSION,
     )
     print(f"[CACHE] forecast saved to {path}")
 
 
 def load_forecast(problem: str):
-    """cache file exists, load it; otherwise return None"""
+    """Load cached forecast.  Returns None if no valid cache exists.
+
+    Only loads caches matching the current alignment version.  Legacy
+    (unversioned) caches are detected and a warning is printed.
+    """
     path = cache_path(problem)
+
+    # Warn about stale legacy cache
+    legacy = _legacy_cache_path(problem)
+    if legacy.exists() and not path.exists():
+        print(f"[CACHE] WARNING: stale legacy cache found at {legacy} — "
+              f"ignoring (alignment version mismatch). "
+              f"Run with force_new=True or delete {legacy}.")
+
     if path.exists():
         data = np.load(path, allow_pickle=True)
-        print(f"[CACHE] loaded cached forecast from {path}")
+        # Verify alignment version inside the file
+        cached_version = int(data["cache_alignment_version"]) if "cache_alignment_version" in data else 1
+        if cached_version != _CACHE_ALIGNMENT_VERSION:
+            print(f"[CACHE] WARNING: cache version mismatch ({cached_version} vs "
+                  f"{_CACHE_ALIGNMENT_VERSION}), ignoring {path}")
+            return None
+        print(f"[CACHE] loaded cached forecast from {path} (v{_CACHE_ALIGNMENT_VERSION})")
         return dict(
             y_pred_mean=data["y_pred_mean"],
             y_true=data["y_true"],
@@ -96,6 +129,7 @@ def load_forecast(problem: str):
             remove_residual=data.get("remove_residual", False),
             trend=data.get("trend", None),
             z_true=data.get("z_true", None),
+            d_probs=data.get("d_probs", None),
         )
     return None
 

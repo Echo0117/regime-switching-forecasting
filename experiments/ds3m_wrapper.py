@@ -72,7 +72,7 @@
 
 #         # 3) one-step prediction on the prepared test tensors
 #         #    NOTE: forecast(...) expects testX/testY as torch tensors from load_ds3m_data
-#         res, testForecast_mean, testOriginal, size, d_argmax, uq, lq = forecast(
+#         res, testForecast_mean, testOriginal, size, d_argmax, uq, lq, _ = forecast(
 #             model,
 #             ds["testX"], ds["testY"],   # ✅ torch tensors prepared in load_ds3m_data
 #             ds["moments"], ds["d_dim"],
@@ -226,7 +226,7 @@ class DS3MWrapper:
             ds["d_dim"], ds["n_layers"], ds["learning_rate"],
             ds["device"], bidirection=ds["bidirection"],
         )
-        res, testForecast_mean, testOriginal, size, d_argmax, uq, lq = forecast(
+        res, testForecast_mean, testOriginal, size, d_argmax, uq, lq, _ = forecast(
             model,
             ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"],

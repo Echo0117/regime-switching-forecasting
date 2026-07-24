@@ -1,0 +1,30 @@
+TOY EXPERIMENT DATASETS METADATA
+================================================================================
+
+Generated datasets for controlled experiments following Marianne's design
+
+EXPERIMENT 1: Heaviside Function (No Variance)
+--------------------------------------------------------------------------------
+Toy_exp1_heaviside: switch=250, before=0.00, after=3.00
+
+EXPERIMENT 2: Controlled Variance (AR Time Series)
+--------------------------------------------------------------------------------
+AR(1) coefficient: 0.5 (temporal autocorrelation)
+Homogeneous variance before switch (V1), homogeneous variance after (V2)
+
+Toy_exp2_V1_0.1_V2_0.1: V1=0.1, V2=0.1
+Toy_exp2_V1_0.1_V2_0.5: V1=0.1, V2=0.5
+Toy_exp2_V1_0.1_V2_1.0: V1=0.1, V2=1.0
+Toy_exp2_V1_0.1_V2_2.0: V1=0.1, V2=2.0
+Toy_exp2_V1_0.5_V2_0.1: V1=0.5, V2=0.1
+Toy_exp2_V1_0.5_V2_0.5: V1=0.5, V2=0.5
+Toy_exp2_V1_0.5_V2_1.0: V1=0.5, V2=1.0
+Toy_exp2_V1_0.5_V2_2.0: V1=0.5, V2=2.0
+Toy_exp2_V1_1.0_V2_0.1: V1=1.0, V2=0.1
+Toy_exp2_V1_1.0_V2_0.5: V1=1.0, V2=0.5
+Toy_exp2_V1_1.0_V2_1.0: V1=1.0, V2=1.0
+Toy_exp2_V1_1.0_V2_2.0: V1=1.0, V2=2.0
+Toy_exp2_V1_2.0_V2_0.1: V1=2.0, V2=0.1
+Toy_exp2_V1_2.0_V2_0.5: V1=2.0, V2=0.5
+Toy_exp2_V1_2.0_V2_1.0: V1=2.0, V2=1.0
+Toy_exp2_V1_2.0_V2_2.0: V1=2.0, V2=2.0

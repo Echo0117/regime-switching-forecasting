@@ -1,5 +1,46 @@
 import os, sys, numpy as np
 
+# Vendored S4 lives at <repo_root>/s4/models/s4/s4d.py and imports `src.models.nn`,
+# so the s4/ dir must be on sys.path for `models.s4.s4d` to resolve. We import it
+# exactly once, in isolation: prepend s4/, import, then restore sys.path and evict
+# the s4-local `src`/`models` modules so they cannot shadow DS3M's own packages.
+_VENDORED_S4_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "s4")
+_S4D_CACHE = None
+_S4D_TRIED = False
+
+
+def _load_s4d(vendored_dir=None):
+    """Import the official S4D class once, in isolation. Returns S4D or None."""
+    global _S4D_CACHE, _S4D_TRIED
+    if _S4D_TRIED:
+        return _S4D_CACHE
+    _S4D_TRIED = True
+    import importlib
+    candidates = [d for d in (vendored_dir, _VENDORED_S4_DIR) if d]
+    for d in candidates:
+        d = os.path.abspath(d)
+        if not os.path.isfile(os.path.join(d, "models", "s4", "s4d.py")):
+            continue
+        saved_path = list(sys.path)
+        saved_mods = set(sys.modules)
+        sys.path.insert(0, d)
+        try:
+            m = importlib.import_module("models.s4.s4d")
+            _S4D_CACHE = getattr(m, "S4D", None)
+        except Exception:
+            _S4D_CACHE = None
+        finally:
+            sys.path[:] = saved_path
+            for name in list(sys.modules):
+                if name in saved_mods:
+                    continue
+                if name.split(".")[0] in ("src", "models"):
+                    del sys.modules[name]
+        if _S4D_CACHE is not None:
+            break
+    return _S4D_CACHE
+
+
 class BaseReg:
     def fit(self, X, y): raise NotImplementedError
     def predict(self, X): raise NotImplementedError
@@ -39,12 +80,9 @@ class S4Regressor(BaseReg):
         # Repro
         random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
 
-        # extend sys.path if user passed the repo root
+        # S4D import path handled in isolation by _load_s4d (below); we do not
+        # permanently mutate sys.path here to avoid shadowing DS3M's packages.
         import os, sys
-        if s4_path:
-            s4_path = os.path.abspath(s4_path)
-            if s4_path not in sys.path:
-                sys.path.insert(0, s4_path)
 
         self.torch, self.nn, self.optim = torch, nn, optim
         self.device = torch.device(device)
@@ -62,15 +100,8 @@ class S4Regressor(BaseReg):
         self.grad_clip = float(grad_clip)
         self.verbose = bool(verbose)
 
-        # try to import S4D
-        S4D = None
-        for mod in ("models.s4.s4d", "s4.s4d", "s4d"):
-            try:
-                m = importlib.import_module(mod)
-                S4D = getattr(m, "S4D", None)
-                if S4D is not None: break
-            except Exception:
-                pass
+        # try to import the official S4D (isolated, cached once per process)
+        S4D = _load_s4d(s4_path)
         self.using_fallback = S4D is None
         if self.verbose:
             print("[S4] using_fallback:", self.using_fallback)
@@ -678,7 +709,7 @@ class DS3MWrapper:
                 ds["device"], bidirection=ds["bidirection"],
             )
             # 2) one-step prediction on the test block
-            res, testForecast_mean, testOriginal, size, d_argmax, uq, lq = forecast(
+            res, testForecast_mean, testOriginal, size, d_argmax, uq, lq, d_probs = forecast(
                 model,
                 ds["testX"],
                 ds["testY"],
@@ -742,6 +773,7 @@ class DS3MWrapper:
                 remove_residual=ds.get("remove_residual", False),
                 trend=ds.get("trend"),
                 z_true=ds.get("z_true"),
+                d_probs=d_probs,
             )
             # 3) save to cache for reuse
             save_forecast(res_dict, self.problem)
@@ -775,19 +807,10 @@ class DS3MWrapper:
         td = np.clip(self.target_dim, 0, y_pred_mean.shape[1] - 1)
         y_pred_1d = y_pred_mean[:, td].reshape(-1)
 
-        # For datasets with remove_residual=True (like Seattle), the trend restoration
-        # in forecast() can cause an offset issue due to index alignment. Detect and
-        # correct this by comparing prediction and ground truth means.
-        y_true = res.get("y_true")
-        remove_residual = res.get("remove_residual", False)
-        if remove_residual and y_true is not None:
-            y_true_1d = y_true[:, td].reshape(-1) if y_true.ndim > 1 else y_true.reshape(-1)
-            # Check if there's a significant offset (> 10% of y_true range)
-            offset = y_pred_1d.mean() - y_true_1d.mean()
-            y_range = y_true_1d.max() - y_true_1d.min()
-            if y_range > 0 and abs(offset) > 0.1 * y_range:
-                print(f"[DS3M] Detected offset {offset:.2f} for {self.problem}, correcting...")
-                y_pred_1d = y_pred_1d - offset
+        # NOTE: Previously applied a mean-offset correction for remove_residual
+        # datasets (Seattle). This was masking the real alignment bug in forecast()
+        # which has now been fixed (trend[-test_len:] is used uniformly).
+        # The offset hack is removed to avoid silently corrupting correct results.
 
         # Build a length-N vector and place predictions on the tail (the harness
         # computes metrics only on [N - test_len : N], i.e., the test tail).

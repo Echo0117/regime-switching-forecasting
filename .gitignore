@@ -9,12 +9,11 @@ __pycache__/
 # IDE
 .vscode/
 
-# Output directories (regenerable)
-cached_forecasts/
-agaci_test/
+# Generated outputs (regenerable — figures, tables, CSV summaries)
+output/
 figures/
-results/
+*.log
 
-# Large data files
-*.npz
-*.pkl
+# NOTE: cached_forecasts/ (DS3M forecast caches), Deep_Switching_State_Space_Model/
+# results/checkpoints/ (trained models), and *.npz data files ARE committed so the
+# experiments reproduce the paper numbers without retraining.

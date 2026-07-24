@@ -584,10 +584,13 @@ def forecast(
     testY_inversed = normalize_invert(testY.cpu().numpy().transpose(1, 0, 2), moments)
     size = testY_inversed.shape[0]
 
-    forecast_d_MC_argmax = []
+    counts = []
     for i in range(d_dim):
-        forecast_d_MC_argmax.append(np.sum(forecast_d_MC[:, -1, :, :] == i, axis=0))
-    forecast_d_MC_argmax = np.argmax(np.array(forecast_d_MC_argmax), axis=0).reshape(-1)
+        counts.append(np.sum(forecast_d_MC[:, -1, :, :] == i, axis=0))
+    counts = np.array(counts).reshape(d_dim, -1)      # (d_dim, T) — squeeze extra dims
+    forecast_d_MC_argmax = np.argmax(counts, axis=0).reshape(-1)
+    # Soft probabilities: fraction of MC samples assigned to each regime
+    forecast_d_probs = (counts / MC_S).T              # (T, d_dim)
 
     if remove_mean:
         testForecast_mean = np.mean(all_testForecast, axis=1) + np.tile(
@@ -600,14 +603,14 @@ def forecast(
             means[0, :, :], (int(test_len / freq), 1)
         )
     elif remove_residual:
-        # Residual reconstruction: r_t = y_t - y_{t-1}, so y_t = r_t + y_{t-1}
-        # Dataset-specific fixes for alignment:
-        # - Seattle: +2 delay, shift trend_tail forward by 1 (partial fix)
-        if dataname == "Seattle":
-            # Shift forward by 1 to reduce +2 delay to +1, then extract correct portion
-            trend_tail = trend[-test_len:, :]
-        else:
-            trend_tail = trend[-test_len-1:-1, :]
+        # Residual reconstruction: diff[i] = orig[i+1] - orig[i], trend[i] = orig[i]
+        # Model predicts diff at positions [-test_len:], so to reconstruct:
+        #   orig[-test_len+j+1] = diff[-test_len+j] + trend[-test_len+j]
+        # trend[-test_len:] gives orig[N-test_len-1 .. N-2], reconstructing
+        # orig[N-test_len .. N-1] = the last test_len values of original data.
+        # NOTE: Previously had Seattle-specific special case which is now removed
+        # because the standard formula is correct for all datasets.
+        trend_tail = trend[-test_len:, :]
 
         testForecast_mean = np.mean(all_testForecast, axis=1) + trend_tail
         testForecast_uq = (
@@ -621,19 +624,14 @@ def forecast(
         testForecast_uq = np.quantile(all_testForecast, 0.95, axis=1)
         testForecast_lq = np.quantile(all_testForecast, 0.05, axis=1)
 
-    # Extract ground truth with dataset-specific alignment
-    # Seattle: +1 shift remaining, adjust testOriginal to match forecast
-    if dataname == "Seattle":
-        # Shift testOriginal back by 1 to match forecast at positions [6623:8063]
-        # Instead of y[6624:8064], extract y[6623:8063]
-        test_periods = int(test_len / freq)
-        all_flattened = RawDataOriginal.reshape(-1, RawDataOriginal.shape[2])
-        start_idx = len(all_flattened) - test_len - 1
-        testOriginal = all_flattened[start_idx : start_idx + test_len, :]
-    else:
-        testOriginal = RawDataOriginal[-int(test_len / freq) :, :, :].reshape(
-            -1, RawDataOriginal.shape[2]
-        )
+    # Extract ground truth: last test_len values of original data.
+    # For remove_residual datasets, predictions reconstruct orig[N-test_len .. N-1],
+    # so GT must also be the last test_len values.
+    # NOTE: Previously had Seattle-specific shift which is now removed — the
+    # standard extraction is correct for all datasets.
+    testOriginal = RawDataOriginal[-int(test_len / freq) :, :, :].reshape(
+        -1, RawDataOriginal.shape[2]
+    )
     # print(testForecast_mean.shape, testOriginal.shape)
 
     # Evaluation results
@@ -647,6 +645,7 @@ def forecast(
         forecast_d_MC_argmax,
         testForecast_uq,
         testForecast_lq,
+        forecast_d_probs,
     )
 
 def get_full_d_argmax(model, ds, forecaststep=1, MC_S=200):

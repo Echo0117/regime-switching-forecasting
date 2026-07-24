@@ -42,7 +42,7 @@ PROJ_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
-OUTPUT_DIR = Path("overleaf_upload/figures/task4_controlled")
+OUTPUT_DIR = Path("output/task4_controlled")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -125,12 +125,13 @@ def run_uq_pipeline(dataname, args):
             ds["d_dim"], ds["n_layers"], ds["learning_rate"],
             ds["device"], bidirection=ds.get("bidirection", False),
         )
-        res, y_pred, y_true, size, d_argmax_test, uq, lq = forecast(
+        res, y_pred, y_true, size, d_argmax_test, uq, lq, _ = forecast(
             model, ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"], ds["means"], ds["trend"],
             ds["test_len"], ds["freq"], ds["RawDataOriginal"],
             remove_mean=ds["remove_mean"],
             remove_residual=ds["remove_residual"],
+            dataname=ds.get("dataname"),
         )
         print(f"  DS3M RMSE: {res['rmse']:.2f}")
     except Exception as e:
@@ -385,76 +386,6 @@ def plot_uq_comparison(intervals_dict, y_true, y_pred, d_argmax, d_dim,
     print(f"  Saved: {save_path}")
 
 
-def plot_coverage_at_switch(intervals_dict, y_true, true_switch_idx,
-                            window, title, save_path):
-    """Coverage rate in a sliding window around the known switch point."""
-    fig, ax = plt.subplots(figsize=(10, 5))
-    t_rel = np.arange(-window, window + 1)
-
-    for mname, (lo, hi) in intervals_dict.items():
-        covs = []
-        for dt in t_rel:
-            idx = true_switch_idx + dt
-            if 0 <= idx < len(y_true) and not np.isnan(lo[idx]) and not np.isnan(hi[idx]):
-                covs.append(1.0 if lo[idx] <= y_true[idx] <= hi[idx] else 0.0)
-            else:
-                covs.append(np.nan)
-        ax.plot(t_rel, covs,
-                color=METHOD_COLORS.get(mname, 'gray'),
-                marker='o' if mname == 'AgACI' else '',
-                linewidth=2.5 if mname == 'AgACI' else 1.5,
-                alpha=0.9 if mname == 'AgACI' else 0.7,
-                label=mname)
-
-    ax.axvline(0, color='black', ls='--', alpha=0.5, label='Switch')
-    ax.axhline(0.9, color='red', ls=':', alpha=0.5, label='90% target')
-    ax.set_xlabel('Time relative to switch', fontsize=11)
-    ax.set_ylabel('Coverage (point-wise)', fontsize=11)
-    ax.set_title(title, fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-    ax.set_ylim(-0.05, 1.1)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
-def plot_length_at_switch(intervals_dict, y_true, true_switch_idx,
-                          window, title, save_path):
-    """Interval length around the known switch point."""
-    fig, ax = plt.subplots(figsize=(10, 5))
-    t_rel = np.arange(-window, window + 1)
-
-    for mname, (lo, hi) in intervals_dict.items():
-        lengths = []
-        for dt in t_rel:
-            idx = true_switch_idx + dt
-            if 0 <= idx < len(y_true) and not np.isnan(lo[idx]) and not np.isnan(hi[idx]):
-                lengths.append(hi[idx] - lo[idx])
-            else:
-                lengths.append(np.nan)
-        ax.plot(t_rel, lengths,
-                color=METHOD_COLORS.get(mname, 'gray'),
-                marker='o' if mname == 'AgACI' else '',
-                linewidth=2.5 if mname == 'AgACI' else 1.5,
-                alpha=0.9 if mname == 'AgACI' else 0.7,
-                label=mname)
-
-    ax.axvline(0, color='black', ls='--', alpha=0.5, label='Switch')
-    ax.set_xlabel('Time relative to switch', fontsize=11)
-    ax.set_ylabel('Interval Length', fontsize=11)
-    ax.set_title(title, fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
 def plot_tradeoff(metrics_dict, title, save_path):
     """Coverage vs interval-length scatter (Pareto frontier)."""
     fig, ax = plt.subplots(figsize=(8, 6))
@@ -523,23 +454,7 @@ def run_experiment1(args):
         save_path=OUTPUT_DIR / f"{prefix}_uq_comparison.png",
     )
 
-    # 3. Coverage at switch
-    plot_coverage_at_switch(
-        result['intervals_dict'], result['y_true'], true_switch_idx,
-        window=args.window,
-        title='Exp 1 – Heaviside: Coverage Around Switch',
-        save_path=OUTPUT_DIR / f"{prefix}_coverage_at_switch.png",
-    )
-
-    # 4. Length at switch
-    plot_length_at_switch(
-        result['intervals_dict'], result['y_true'], true_switch_idx,
-        window=args.window,
-        title='Exp 1 – Heaviside: Interval Length Around Switch',
-        save_path=OUTPUT_DIR / f"{prefix}_length_at_switch.png",
-    )
-
-    # 5. Trade-off scatter
+    # 3. Trade-off scatter
     plot_tradeoff(
         result['metrics_dict'],
         title='Exp 1 – Heaviside: Coverage vs Length Trade-off',
@@ -618,22 +533,6 @@ def run_experiment2(args):
                 true_switch_idx,
                 title=f'Exp 2 – AR(1) [{label}]: UQ Comparison',
                 save_path=OUTPUT_DIR / f"{prefix}_uq_comparison.png",
-            )
-
-            # coverage at switch
-            plot_coverage_at_switch(
-                result['intervals_dict'], result['y_true'], true_switch_idx,
-                window=args.window,
-                title=f'Exp 2 – AR(1) [{label}]: Coverage at Switch',
-                save_path=OUTPUT_DIR / f"{prefix}_coverage_at_switch.png",
-            )
-
-            # length at switch
-            plot_length_at_switch(
-                result['intervals_dict'], result['y_true'], true_switch_idx,
-                window=args.window,
-                title=f'Exp 2 – AR(1) [{label}]: Length at Switch',
-                save_path=OUTPUT_DIR / f"{prefix}_length_at_switch.png",
             )
 
             # collect summary row
@@ -722,25 +621,22 @@ def main():
 
     # exp2 variance grid
     parser.add_argument("--variance-levels", type=float, nargs="*",
-                        default=[0.5, 2.0, 10.0, 20.0],
-                        help="Variance levels for Exp 2 grid")
+                        default=[0.5, 1.0, 2.0, 3.0],
+                        help="Variance levels for Exp 2 grid (4x4 = 16 combos; bundled checkpoints)")
 
     # UQ parameters (same defaults as Task 3)
-    parser.add_argument("--aci-train-size", type=int, default=20)
+    parser.add_argument("--aci-train-size", type=int, default=30)
     parser.add_argument("--alpha", type=float, default=0.1)
     parser.add_argument("--tab-gamma", type=float, nargs="*",
                         default=[0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5])
     parser.add_argument("--aci-gamma", type=float, default=0.01,
                         help="Fixed gamma for single-ACI (default: 0.01, Gibbs & Candes 2021)")
-    parser.add_argument("--agaci-eta", type=float, default=0.5)
+    parser.add_argument("--agaci-eta", type=float, default=0.1)
     parser.add_argument("--agaci-lr-schedule", type=str, default="constant")
     parser.add_argument("--agaci-width-penalty", type=float, default=0.1,
                         help="Width penalty in IS loss (encourages narrower intervals)")
     parser.add_argument("--seed", type=int, default=42)
 
-    # plot settings
-    parser.add_argument("--window", type=int, default=30,
-                        help="Window size around switch for coverage/length plots")
 
     args = parser.parse_args()
 

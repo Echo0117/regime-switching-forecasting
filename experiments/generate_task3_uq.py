@@ -27,7 +27,7 @@ if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
 # Output directory
-OUTPUT_DIR = Path("overleaf_upload/figures/task3_uq")
+OUTPUT_DIR = Path("output/task3_uq")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Import after path setup
@@ -80,12 +80,13 @@ def run_task3_for_dataset(dataname, args):
         )
 
         # Get forecasts
-        res, testForecast_mean, testOriginal, size, d_argmax_test, uq, lq = forecast(
+        res, testForecast_mean, testOriginal, size, d_argmax_test, uq, lq, _ = forecast(
             model, ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"], ds["means"], ds["trend"],
             ds["test_len"], ds["freq"], ds["RawDataOriginal"],
             remove_mean=ds["remove_mean"],
             remove_residual=ds["remove_residual"],
+            dataname=ds.get("dataname"),
         )
 
         print(f"  DS3M RMSE: {res['rmse']:.2f}")
@@ -495,9 +496,9 @@ def create_summary_table(results):
 def main():
     parser = argparse.ArgumentParser(description="Task 3: UQ Analysis")
     parser.add_argument("--datasets", nargs="+",
-                        default=["Toy_og", "Sleep", "Unemployment", "Electricity", "Lorenz"],
-                        help="Datasets to process")
-    parser.add_argument("--aci-train-size", type=int, default=20,
+                        default=["Toy_og", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
+                        help="Datasets to process (Pernod requires proprietary data; pass it explicitly if available)")
+    parser.add_argument("--aci-train-size", type=int, default=30,
                         help="ACI calibration window size")
     parser.add_argument("--alpha", type=float, default=0.1,
                         help="Target miscoverage rate (1-alpha = coverage)")
@@ -506,7 +507,7 @@ def main():
                         help="Gamma values for ACI experts (wide grid for diverse experts)")
     parser.add_argument("--aci-gamma", type=float, default=0.01,
                         help="Fixed gamma for single-ACI (Gibbs & Candes 2021)")
-    parser.add_argument("--agaci-eta", type=float, default=0.5,
+    parser.add_argument("--agaci-eta", type=float, default=0.1,
                         help="AgACI BOA learning rate")
     parser.add_argument("--agaci-lr-schedule", type=str, default="constant",
                         help="AgACI learning rate schedule")
