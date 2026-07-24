@@ -26,6 +26,17 @@ if PROJ_ROOT not in sys.path:
 from experiments.ds3m_wrapper import build_model
 
 
+def _residual_conformal_quantile(residuals, alpha_t):
+    """Exact conformal order statistic for a finite residual calibration set."""
+    residuals = np.asarray(residuals, dtype=float).reshape(-1)
+    residuals = residuals[np.isfinite(residuals)]
+    if residuals.size == 0:
+        return 0.0
+    rank = int(np.ceil((residuals.size + 1) * (1.0 - alpha_t)))
+    rank = min(residuals.size, max(1, rank))
+    return float(np.partition(residuals, rank - 1)[rank - 1])
+
+
 
 
 
@@ -406,7 +417,7 @@ def fit_predict_ACPs(X, Y, alpha, tab_gamma, basemodel, params_basemodel, train_
                     y_lower_i, y_upper_i = -np.inf, np.inf
                     err = 0
                 else:
-                    window = np.quantile(res_cal,1-alpha_t)
+                    window = _residual_conformal_quantile(res_cal, alpha_t)
                     y_lower_i, y_upper_i = y_pred-window, y_pred+window
                     err = 1-float((y_lower_i <= Y[train_size+i]) & (Y[train_size+i] <= y_upper_i))
                 y_lowers[idg,i] = float(y_lower_i)
@@ -438,17 +449,20 @@ def fit_predict_ACPs(X, Y, alpha, tab_gamma, basemodel, params_basemodel, train_
             ds["device"], bidirection=ds["bidirection"],
         )
     # forecast on the prepared test tensors (tail only)
-    _, testForecast_mean, testOriginal, _, _, _, _, _ = forecast(
-        model,
-        ds["testX"], ds["testY"],
-        ds["moments"], ds["d_dim"],
-        ds["means"], ds["trend"],
-        ds["test_len"], ds["freq"],
-        ds["RawDataOriginal"],
-        remove_mean=ds["remove_mean"],
-        remove_residual=ds["remove_residual"],
-        dataname=ds.get("dataname"),
-    )
+    if params_basemodel is not None and 'forecast_result' in params_basemodel:
+        _, testForecast_mean, testOriginal, _, _, _, _, _ = params_basemodel['forecast_result']
+    else:
+        _, testForecast_mean, testOriginal, _, _, _, _, _ = forecast(
+            model,
+            ds["testX"], ds["testY"],
+            ds["moments"], ds["d_dim"],
+            ds["means"], ds["trend"],
+            ds["test_len"], ds["freq"],
+            ds["RawDataOriginal"],
+            remove_mean=ds["remove_mean"],
+            remove_residual=ds["remove_residual"],
+            dataname=ds.get("dataname"),
+        )
     # y_hat over the tail (T_test, D) -> keep full array for multi-dimensional target_dim
     y_hat_tail = np.asarray(testForecast_mean, dtype=float)
     if y_hat_tail.ndim == 1:
@@ -551,14 +565,16 @@ def fit_predict_ACPs(X, Y, alpha, tab_gamma, basemodel, params_basemodel, train_
 
         # ---- ACI update ----
         for idg, gamma in enumerate(tab_gamma):
+            # This experiment uses projected ACI for finite, aggregatable
+            # intervals.  Projection changes the assumptions of the original
+            # unprojected ACI telescoping bound and must be reported as such.
             a_t = tab_alpha_t[idg, j]
             a_t = float(np.clip(a_t, 1e-6, 1 - 1e-6))
-            p   = float(np.clip(1 - a_t, 1e-6, 1 - 1e-6))
 
             if res_cal.size == 0:
                 q = 0.0
             else:
-                q = float(np.quantile(res_cal, p))
+                q = _residual_conformal_quantile(res_cal, a_t)
 
             lo, up = y_pred - q, y_pred + q
             err = 1.0 - float((lo <= y_true) and (y_true <= up))

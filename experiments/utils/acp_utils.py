@@ -8,6 +8,23 @@ from typing import Tuple, Dict, Optional
 from AdaptiveConformalPredictionsTimeSeries.models import fit_predict, fit_predict_ACPs  # adjust path if needed
 from AdaptiveConformalPredictionsTimeSeries.agaci import run_agaci
 
+
+def conformal_quantile(residuals: np.ndarray, alpha: float) -> float:
+    """Return the exact split-conformal residual order statistic.
+
+    This is the ``ceil((n + 1) * (1 - alpha))``-th smallest residual,
+    capped at the largest observed residual.  Selecting the order statistic
+    directly avoids the linear interpolation used by ``numpy.quantile``.
+    """
+    residuals = np.asarray(residuals, dtype=float).reshape(-1)
+    residuals = residuals[np.isfinite(residuals)]
+    if residuals.size == 0:
+        return 0.0
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must lie strictly between 0 and 1")
+    rank = min(residuals.size, int(np.ceil((residuals.size + 1) * (1 - alpha))))
+    return float(np.partition(residuals, rank - 1)[rank - 1])
+
 def aci_intervals(
     X: np.ndarray,            # (N, D) features, time-major
     y: np.ndarray,            # (N,) targets
@@ -89,25 +106,34 @@ def agaci_intervals(
         # causing catastrophic coverage failure for real datasets like Hangzhou.
         from experiments.utils.ds3m_utils import load_ds3m_data, load_ds3m_model, forecast
 
-        ds = load_ds3m_data(args)
-        model = load_ds3m_model(
-            ds["directoryBest"],
-            ds["x_dim"], ds["y_dim"], ds["h_dim"], ds["z_dim"],
-            ds["d_dim"], ds["n_layers"], ds["learning_rate"],
-            ds["device"], bidirection=ds["bidirection"],
-        )
+        if params_basemodel is not None and 'ds' in params_basemodel:
+            ds = params_basemodel['ds']
+        else:
+            ds = load_ds3m_data(args)
+        if params_basemodel is not None and 'model' in params_basemodel:
+            model = params_basemodel['model']
+        else:
+            model = load_ds3m_model(
+                ds["directoryBest"],
+                ds["x_dim"], ds["y_dim"], ds["h_dim"], ds["z_dim"],
+                ds["d_dim"], ds["n_layers"], ds["learning_rate"],
+                ds["device"], bidirection=ds["bidirection"],
+            )
 
-        _, _, testOriginal, _, _, _, _, _ = forecast(
-            model,
-            ds["testX"], ds["testY"],
-            ds["moments"], ds["d_dim"],
-            ds["means"], ds["trend"],
-            ds["test_len"], ds["freq"],
-            ds["RawDataOriginal"],
-            remove_mean=ds["remove_mean"],
-            remove_residual=ds["remove_residual"],
-            dataname=ds.get("dataname"),
-        )
+        if params_basemodel is not None and 'forecast_result' in params_basemodel:
+            _, _, testOriginal, _, _, _, _, _ = params_basemodel['forecast_result']
+        else:
+            _, _, testOriginal, _, _, _, _, _ = forecast(
+                model,
+                ds["testX"], ds["testY"],
+                ds["moments"], ds["d_dim"],
+                ds["means"], ds["trend"],
+                ds["test_len"], ds["freq"],
+                ds["RawDataOriginal"],
+                remove_mean=ds["remove_mean"],
+                remove_residual=ds["remove_residual"],
+                dataname=ds.get("dataname"),
+            )
 
         y_true_tail = np.asarray(testOriginal, dtype=float)
         if y_true_tail.ndim == 1:
@@ -129,7 +155,7 @@ def agaci_intervals(
     # Run AgACI aggregation
     eta = float(getattr(args, 'agaci_eta', 0.1))
     use_gradient = bool(getattr(args, 'agaci_gradient', True))
-    lr_schedule = str(getattr(args, 'agaci_lr_schedule', 'constant'))
+    lr_schedule = str(getattr(args, 'agaci_lr_schedule', 'adaptive'))
     # Default False = the AgACI of Zaffran et al. (2022): lower/upper bounds
     # aggregated independently under pinball-loss BOA (paper Eq. 10). The
     # coverage_loss=True path is a different shared-weight interval-score
@@ -137,8 +163,9 @@ def agaci_intervals(
     coverage_loss = bool(getattr(args, 'agaci_coverage_loss', False))
     width_penalty = float(getattr(args, 'agaci_width_penalty', 0.1))
 
+    eta_display = "auto" if lr_schedule == "adaptive" else eta
     print(f"  [AgACI] experts={y_lowers_experts.shape[0]}, T={y_lowers_experts.shape[1]}, "
-          f"eta={eta}, lr={lr_schedule}, coverage_loss={coverage_loss}")
+          f"eta={eta_display}, lr={lr_schedule}, coverage_loss={coverage_loss}")
 
     agaci_results = run_agaci(
         y_lowers_experts,
@@ -165,7 +192,7 @@ def agaci_intervals(
 def run_other_cp_methods(
     X: np.ndarray,
     y: np.ndarray,
-    methods: list = ['Gaussian', 'CP', 'EnbPI'],
+    methods=('Gaussian', 'SplitCP', 'RollingCP'),
     basemodel: str = "ds3m",
     params_basemodel: Dict = None,
     args = None
@@ -178,7 +205,10 @@ def run_other_cp_methods(
     X, y : np.ndarray
         Input features and targets
     methods : list of str
-        List of methods to run. Options: 'Gaussian', 'CP', 'EnbPI', 'EnbPI_Mean'
+        List of methods to run. Options: 'Gaussian', 'SplitCP', 'RollingCP'.
+        ``RollingCP`` is a rolling-residual conformal baseline; it is not
+        labelled EnbPI because no bootstrap/leave-one-out forecast ensemble is
+        constructed in the fixed-DS3M setting.
     basemodel : str
         Base model type ("ds3m", "RF", "OLS")
     params_basemodel : dict
@@ -215,17 +245,20 @@ def run_other_cp_methods(
             )
 
         # Get forecasts
-        _, testForecast_mean, testOriginal, _, _, _, _, _ = forecast(
-            model,
-            ds["testX"], ds["testY"],
-            ds["moments"], ds["d_dim"],
-            ds["means"], ds["trend"],
-            ds["test_len"], ds["freq"],
-            ds["RawDataOriginal"],
-            remove_mean=ds["remove_mean"],
-            remove_residual=ds["remove_residual"],
-            dataname=ds.get("dataname"),
-        )
+        if params_basemodel is not None and 'forecast_result' in params_basemodel:
+            _, testForecast_mean, testOriginal, _, _, _, _, _ = params_basemodel['forecast_result']
+        else:
+            _, testForecast_mean, testOriginal, _, _, _, _, _ = forecast(
+                model,
+                ds["testX"], ds["testY"],
+                ds["moments"], ds["d_dim"],
+                ds["means"], ds["trend"],
+                ds["test_len"], ds["freq"],
+                ds["RawDataOriginal"],
+                remove_mean=ds["remove_mean"],
+                remove_residual=ds["remove_residual"],
+                dataname=ds.get("dataname"),
+            )
 
         # Extract predictions and ground truth
         y_hat_tail = np.asarray(testForecast_mean, dtype=float)
@@ -254,24 +287,15 @@ def run_other_cp_methods(
         ytrue_col = y_true_tail[:, col] if y_true_tail.ndim > 1 else y_true_tail
         res_all = np.abs(ytrue_col - yhat_col)
 
-        def _conf_q(res):
-            """Split-conformal quantile with finite-sample correction (Eq. 7)."""
-            n = len(res)
-            if n == 0:
-                return 0.0
-            level = min(1.0, (1 - args.alpha) * (1 + 1.0 / n))
-            return float(np.quantile(res, level))
-
         # Split CP (Lei et al. 2018): a FIXED held-out calibration set — the first
         # T0 residuals of the tail, which precede every test point — yields a single
         # fixed quantile applied to all test points (proper split conformal).
-        q_cp_fixed = _conf_q(res_all[:T0])
+        q_cp_fixed = conformal_quantile(res_all[:T0], args.alpha)
 
-        # EnbPI (Xu & Xie 2021) conformal step for a single fixed forecaster:
-        # sliding window of the w most recent residuals, empirical (1-alpha)
-        # quantile, advanced online. (The bootstrap-ensemble/LOO part of EnbPI is
-        # not applicable to a single DS3M forecaster.)
-        w_enb = T0
+        # Rolling residual conformal baseline for a single fixed forecaster.
+        # This deliberately is not called EnbPI: EnbPI additionally requires a
+        # bootstrap/leave-one-out ensemble, which is absent here.
+        rolling_window = T0
         z_g = norm.ppf(1 - args.alpha / 2)
 
         # Initialize outputs for each method
@@ -289,15 +313,15 @@ def run_other_cp_methods(
                     lo = max(0, t_test - T0)
                     window = z_g * np.std(res_all[lo:t_test])
 
-                elif method == "CP":
+                elif method in ("CP", "SplitCP"):
                     window = q_cp_fixed
 
-                elif method in ["EnbPI", "EnbPI_Mean"]:
-                    lo = max(0, t_test - w_enb)
-                    window = _conf_q(res_all[lo:t_test])
+                elif method == "RollingCP":
+                    lo = max(0, t_test - rolling_window)
+                    window = conformal_quantile(res_all[lo:t_test], args.alpha)
 
                 else:
-                    window = 0.0
+                    raise ValueError(f"Unknown DS3M interval method: {method}")
 
                 y_lowers[j] = y_pred - window
                 y_uppers[j] = y_pred + window
@@ -313,7 +337,7 @@ def run_other_cp_methods(
             'randomized': False,
         }
 
-        # Add EnbPI parameters if needed
+        # The original RF/OLS adapter can still run the vendored EnbPI method.
         if 'EnbPI' in methods or 'EnbPI_Mean' in methods:
             params_methods['B'] = 50
             params_methods['mean'] = 'EnbPI_Mean' in methods

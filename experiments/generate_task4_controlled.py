@@ -632,7 +632,7 @@ def main():
     parser.add_argument("--aci-gamma", type=float, default=0.01,
                         help="Fixed gamma for single-ACI (default: 0.01, Gibbs & Candes 2021)")
     parser.add_argument("--agaci-eta", type=float, default=0.1)
-    parser.add_argument("--agaci-lr-schedule", type=str, default="constant")
+    parser.add_argument("--agaci-lr-schedule", type=str, default="adaptive")
     parser.add_argument("--agaci-width-penalty", type=float, default=0.1,
                         help="Width penalty in IS loss (encourages narrower intervals)")
     parser.add_argument("--seed", type=int, default=42)

@@ -484,21 +484,9 @@ def run_comparison(
         results['metrics']['S4'] = compute_metrics(y_test, pred)
         print(f"    RMSE: {results['metrics']['S4']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
-        try:
-            s4 = S4Regressor(
-                lags=lags, epochs=30, d_model=64, n_layers=2,
-                batch=max(8, min(64, len(X_train)//4)),
-                device=device, verbose=False, patience=5,
-            )
-            s4.fit(X_train_s, y_train_s)
-            pred = s4.predict(X_test_s)
-            pred = pred * y_std + y_mean
-            results['predictions']['S4'] = pred
-            results['metrics']['S4'] = compute_metrics(y_test, pred)
-            print(f"    RMSE (fallback): {results['metrics']['S4']['RMSE']:.4f}")
-        except Exception as e2:
-            print(f"    Fallback failed: {e2}")
+        raise RuntimeError(
+            "Official S4D baseline failed; refusing to emit a mislabeled fallback result"
+        ) from e
 
     # 3. MCD (MC-Dropout GRU)
     print("\n  [3/6] MCD (MC-Dropout GRU)...")

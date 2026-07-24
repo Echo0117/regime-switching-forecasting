@@ -7,11 +7,12 @@ import os, sys, numpy as np
 _VENDORED_S4_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "s4")
 _S4D_CACHE = None
 _S4D_TRIED = False
+_S4D_ERROR = None
 
 
 def _load_s4d(vendored_dir=None):
     """Import the official S4D class once, in isolation. Returns S4D or None."""
-    global _S4D_CACHE, _S4D_TRIED
+    global _S4D_CACHE, _S4D_TRIED, _S4D_ERROR
     if _S4D_TRIED:
         return _S4D_CACHE
     _S4D_TRIED = True
@@ -27,8 +28,9 @@ def _load_s4d(vendored_dir=None):
         try:
             m = importlib.import_module("models.s4.s4d")
             _S4D_CACHE = getattr(m, "S4D", None)
-        except Exception:
+        except Exception as exc:
             _S4D_CACHE = None
+            _S4D_ERROR = exc
         finally:
             sys.path[:] = saved_path
             for name in list(sys.modules):
@@ -47,9 +49,10 @@ class BaseReg:
 
 class S4Regressor(BaseReg):
     """
-    Uses the official S4D if available (pass --s4-path to repo root so models/s4/s4d.py is importable).
-    Else falls back to a causal Conv1d tower.
-    Adds early stopping and per-epoch metrics.
+    Official S4D forecasting baseline with early stopping.
+
+    Import or initialization failures are fatal: silently substituting a Conv1D
+    model would produce a result labelled "S4" that is not an S4 result.
     """
     def __init__(
         self,
@@ -102,69 +105,42 @@ class S4Regressor(BaseReg):
 
         # try to import the official S4D (isolated, cached once per process)
         S4D = _load_s4d(s4_path)
-        self.using_fallback = S4D is None
-        if self.verbose:
-            print("[S4] using_fallback:", self.using_fallback)
+        if S4D is None:
+            detail = f": {_S4D_ERROR}" if _S4D_ERROR is not None else ""
+            raise ImportError(
+                "Could not import vendored official S4D; install requirements.txt "
+                f"and verify s4/models/s4/s4d.py{detail}"
+            )
+        self.using_fallback = False
+        Dropout = nn.Dropout
+        S4D_cls = S4D
 
-        if self.using_fallback:
-            class CausalConvModel(nn.Module):
-                def __init__(self, lags, d_model, n_layers, p):
-                    super().__init__()
-                    layers = []
-                    in_ch = 1
-                    max_d = max(1, (lags - 1) // 2)
-                    for i in range(n_layers):
-                        dilation = min(2**i, max_d)
-                        conv = nn.Conv1d(
-                            in_ch, d_model,
-                            kernel_size=3,
-                            padding=dilation,
-                            dilation=dilation,
-                        )
-                        layers += [conv, nn.GELU(), nn.Dropout(p)]
-                        in_ch = d_model
-                    self.net = nn.Sequential(*layers)
-                    self.head = nn.Linear(d_model, 1)
-                def forward(self, x):
-                    # x: (B, L, 1)
-                    x = x.transpose(1, 2)      # -> (B, 1, L)
-                    z = self.net(x)            # -> (B, d_model, L)
-                    z = z.mean(dim=-1)         # pool over time
-                    return self.head(z).squeeze(-1)
-            self.model = CausalConvModel(self.lags, self.d_model, self.n_layers, self.dropout).to(self.device)
-        else:
-            Dropout = nn.Dropout
-            def s4_lr(base): return min(1e-3, base)
-            S4D_cls = S4D
-            class S4Backbone(nn.Module):
-                def __init__(self, L, d_model, n_layers, p):
-                    super().__init__()
-                    self.enc = nn.Linear(1, d_model)
-                    self.blocks = nn.ModuleList([
-                        S4D_cls(d_model, dropout=p, transposed=True, lr=s4_lr(1e-3))
-                        for _ in range(n_layers)
-                    ])
-                    self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(n_layers)])
-                    self.drops = nn.ModuleList([Dropout(p) for _ in range(n_layers)])
-                    # lightweight residual MLP head (helps nonlinearity)
-                    self.head = nn.Sequential(
-                        nn.Linear(d_model, d_model),
-                        nn.GELU(),
-                        nn.Linear(d_model, 1),
-                    )
-                def forward(self, x):
-                    # x: (B, L, 1)
-                    x = self.enc(x)                      # (B,L,d_model)
-                    x = x.transpose(-1, -2)             # (B,d_model,L)
-                    for s4, ln, dp in zip(self.blocks, self.norms, self.drops):
-                        z = x
-                        z, _ = s4(z)                     # (B,d_model,L)
-                        z = dp(z)
-                        x = ln((z + x).transpose(-1, -2)).transpose(-1, -2)
-                    x = x.transpose(-1, -2)             # (B,L,d_model)
-                    x = x[:, -1, :]                     # take last step (next-step forecast)
-                    return self.head(x).squeeze(-1)
-            self.model = S4Backbone(self.lags, self.d_model, self.n_layers, self.dropout).to(self.device)
+        class S4Backbone(nn.Module):
+            def __init__(self, L, d_model, n_layers, p):
+                super().__init__()
+                self.enc = nn.Linear(1, d_model)
+                self.blocks = nn.ModuleList([
+                    S4D_cls(d_model, dropout=p, transposed=True, lr=1e-3)
+                    for _ in range(n_layers)
+                ])
+                self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(n_layers)])
+                self.drops = nn.ModuleList([Dropout(p) for _ in range(n_layers)])
+                self.head = nn.Sequential(
+                    nn.Linear(d_model, d_model),
+                    nn.GELU(),
+                    nn.Linear(d_model, 1),
+                )
+
+            def forward(self, x):
+                x = self.enc(x).transpose(-1, -2)
+                for s4, ln, dp in zip(self.blocks, self.norms, self.drops):
+                    z, _ = s4(x)
+                    x = ln((dp(z) + x).transpose(-1, -2)).transpose(-1, -2)
+                return self.head(x.transpose(-1, -2)[:, -1, :]).squeeze(-1)
+
+        self.model = S4Backbone(
+            self.lags, self.d_model, self.n_layers, self.dropout
+        ).to(self.device)
 
         if self.device.type == "cuda":
             torch.backends.cudnn.benchmark = True
@@ -209,8 +185,23 @@ class S4Regressor(BaseReg):
 
         dl_tr, dl_val = self._make_loaders(Xr, y)
 
-        # Optimizer (will work for both fallback and S4D; S4D has _optim hints internally)
-        opt = self.optim.AdamW(self.model.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        # Honour the official S4D parameter-specific optimizer hints (notably
+        # zero weight decay and the SSM learning rate) while using the baseline
+        # settings for the encoder, norms, and prediction head.
+        base_parameters = []
+        special_groups = []
+        for parameter in self.model.parameters():
+            optim_config = getattr(parameter, "_optim", None)
+            if optim_config is None:
+                base_parameters.append(parameter)
+            else:
+                special_groups.append({"params": [parameter], **optim_config})
+        parameter_groups = [{
+            "params": base_parameters,
+            "lr": self.lr,
+            "weight_decay": self.weight_decay,
+        }, *special_groups]
+        opt = self.optim.AdamW(parameter_groups)
         loss_fn = nn.MSELoss()
 
         best_val = float("inf")

@@ -12,7 +12,7 @@ The evaluation is organized as four tasks:
 | **Task 1 – Forecasting** | Table 1, Figs. 1 & 5–10 (RMSE / MAPE / R²; DS3M vs AR, S4, MC-Dropout, GP, CPD) | `experiments/generate_forecasting_comparison.py` |
 | **Task 2 – Regime / change-point discovery** | Tables 2 & 3, Figs. 2 & 3 (DS3M vs `ruptures` Binseg/Pelt) | `experiments/generate_task2_cpd.py` |
 | **Task 2B – Switch localization** | Table 4, Fig. 4 (Bayesian HPD, Raw MCP, block bootstrap, block permutation) | `experiments/localization/regime_localization_experiment.py` (+ `regime_localization_gallery.py`) |
-| **Task 3 – Uncertainty quantification** | Table 5, Fig. 11 (Naive, Gaussian, Split CP, EnbPI, ACI, AgACI) | `experiments/generate_task3_uq.py` |
+| **Task 3 – Uncertainty quantification** | Table 5, Fig. 11 (Naive, Gaussian, Split CP, Rolling CP, ACI, AgACI) | `experiments/generate_task3_uq.py` |
 | **Task 4 – Controlled synthetic** | Figs. 12–14 (Heaviside mean shift, AR(1) variance sweep) | `experiments/generate_task4_controlled.py` |
 
 ## Installation
@@ -89,11 +89,17 @@ be supplied locally.
 
 ## Notes on reproduction
 
-* Task 2 (Table 2) and the Split CP / EnbPI / Gaussian / Naive columns of Task 3
-  (Table 5) reproduce the paper values exactly.
-* ACI and AgACI are online adaptive methods; their coverage/width can vary by a
-  couple of points / a few percent depending on the ACI learning-rate grid
-  (`--tab-gamma`) and BOA settings (`--agaci-eta`, `--agaci-width-penalty`).
+* Task 3 reports every method on the same post-calibration horizon. `SplitCP`
+  uses an exact finite-sample conformal order statistic; `RollingCP` uses the
+  same order statistic on a rolling residual window. It is intentionally not
+  called EnbPI because the fixed-DS3M experiment does not construct the
+  bootstrap/leave-one-out forecast ensemble required by EnbPI.
+* ACI experts use projected working miscoverage levels so every interval stays
+  finite and can be aggregated. Consequently, the original unprojected ACI
+  telescoping bound should not be claimed for these experiments.
+* AgACI aggregates lower and upper ACI bounds independently with the adaptive,
+  second-order pinball-loss BOA update used by `opera::BOA`. Fixed-rate EWA and
+  the shared interval-score variant remain available only as ablations.
 * Switch-localization coverage (Table 4) is a Monte-Carlo estimate; the paper
   quotes standard errors of ≈2–5 points, so exact digits vary run to run
   (use `--n-seeds 200` to match the paper's replication count).

@@ -47,8 +47,9 @@ class BOA:
     """
     Bernstein Online Aggregation for expert combination.
 
-    This implements the BOA algorithm for combining multiple experts (ACI with different gammas)
-    using online gradient descent with adaptive learning rates.
+    The default ``adaptive`` mode mirrors the second-order, per-expert update
+    used by the R ``opera::BOA`` reference implementation. Other schedules are
+    retained as explicit exponential-weighting ablations.
 
     References
     ----------
@@ -57,18 +58,21 @@ class BOA:
     """
 
     def __init__(self, n_experts: int, learning_rate: float = 0.5, use_gradient: bool = True,
-                 lr_schedule: str = 'constant', verbose: bool = False):
+                 lr_schedule: str = 'adaptive', verbose: bool = False):
         """
         Parameters
         ----------
         n_experts : int
             Number of experts to aggregate
         learning_rate : float
-            Base learning rate (eta)
+            Base learning rate for non-adaptive ablation schedules. The
+            ``adaptive`` BOA schedule calibrates a separate rate per expert.
         use_gradient : bool
             Whether to use gradient-based updates
         lr_schedule : str
-            Learning rate schedule: 'constant', 'sqrt', 'log', 'poly025', 'poly06'
+            Learning rate schedule. ``adaptive`` reproduces the per-expert
+            Bernstein update in ``opera::BOA``; the other choices retain a
+            fixed/scheduled exponential-weighting mode for ablations.
             - 'constant': eta_t = eta (best for regime-switching)
             - 'sqrt': eta_t = eta / sqrt(t) (original BOA, too aggressive)
             - 'log': eta_t = eta / log(t + 2) (moderate decay)
@@ -84,10 +88,16 @@ class BOA:
         self.verbose = verbose
 
         # Initialize uniform weights
-        self.weights = np.ones(n_experts) / n_experts
+        self.prior = np.ones(n_experts) / n_experts
+        self.weights = self.prior.copy()
 
         # Cumulative quantities for BOA
         self.cumulative_losses = np.zeros(n_experts)
+        self.cumulative_gradient_losses = np.zeros(n_experts)
+        self.regularized_regret = np.zeros(n_experts)
+        self.variance = np.zeros(n_experts)
+        self.regret_bound = np.full(n_experts, 2.0 ** -20)
+        self.adaptive_eta = np.ones(n_experts)
         self.t = 0
 
         if self.verbose:
@@ -136,6 +146,42 @@ class BOA:
         # Update cumulative losses
         self.cumulative_losses += losses
 
+        if self.lr_schedule == 'adaptive':
+            aggregate_prediction = self.predict(expert_predictions)
+            if self.use_gradient:
+                gradient = float(pinball_loss_gradient(y_true, aggregate_prediction, tau))
+                regrets = gradient * (aggregate_prediction - expert_predictions)
+            else:
+                aggregate_loss = float(pinball_loss(y_true, aggregate_prediction, tau))
+                regrets = aggregate_loss - losses
+
+            self.regret_bound = np.maximum(self.regret_bound, np.abs(regrets))
+            dyadic_bound = 2.0 ** np.ceil(np.log2(self.regret_bound))
+            self.variance += regrets ** 2
+            variance_eta = np.full(self.n_experts, np.inf)
+            positive_variance = self.variance > 0
+            variance_eta[positive_variance] = np.sqrt(
+                np.log(1.0 / self.prior[positive_variance])
+                / self.variance[positive_variance]
+            )
+            self.adaptive_eta = np.minimum(1.0 / dyadic_bound, variance_eta)
+
+            regularized_increment = 0.5 * (
+                regrets
+                - self.adaptive_eta * regrets ** 2
+                + dyadic_bound * (self.adaptive_eta * regrets > 0.5)
+            )
+            self.regularized_regret += regularized_increment
+            log_weights = (
+                np.log(self.adaptive_eta)
+                + np.log(self.prior)
+                + self.adaptive_eta * self.regularized_regret
+            )
+            log_weights -= np.max(log_weights)
+            self.weights = np.exp(log_weights)
+            self.weights /= np.sum(self.weights)
+            return
+
         # Detailed trace for select time steps
         show_detail = self.verbose and (self.t <= 5 or self.t % 50 == 0)
 
@@ -147,15 +193,20 @@ class BOA:
             print(f"[BOA UPDATE]   cumulative_losses: {self.cumulative_losses}")
 
         if self.use_gradient:
-            # Gradient-based BOA update
-            gradients = np.array([pinball_loss_gradient(y_true, pred, tau)
-                                 for pred in expert_predictions])
+            # Gradient trick: linearize the pinball loss at the aggregate
+            # prediction.  Evaluating a separate gradient at each expert is
+            # incorrect for pinball loss: all experts on the same side of y
+            # receive the same gradient and therefore cannot be distinguished.
+            aggregate_prediction = self.predict(expert_predictions)
+            gradient = float(pinball_loss_gradient(y_true, aggregate_prediction, tau))
+            gradient_losses = gradient * (expert_predictions - aggregate_prediction)
+            self.cumulative_gradient_losses += gradient_losses
 
             # Compute learning rate using schedule
             eta_t = self._compute_learning_rate(self.t)
 
             # Update log-weights
-            log_weights = np.log(self.weights) - eta_t * gradients
+            log_weights = -eta_t * self.cumulative_gradient_losses
 
             # Normalize to get probabilities
             log_weights = log_weights - np.max(log_weights)  # numerical stability
@@ -163,9 +214,10 @@ class BOA:
             self.weights = self.weights / np.sum(self.weights)
 
             if show_detail:
-                print(f"[BOA UPDATE]   gradients: {gradients}")
+                print(f"[BOA UPDATE]   aggregate gradient: {gradient}")
+                print(f"[BOA UPDATE]   linearized losses: {gradient_losses}")
                 print(f"[BOA UPDATE]   eta_t ({self.lr_schedule}): {eta_t:.6f}")
-                print(f"[BOA UPDATE]   log_weights (before norm): {np.log(self.weights) - eta_t * gradients}")
+                print(f"[BOA UPDATE]   log_weights (before norm): {-eta_t * self.cumulative_gradient_losses}")
                 print(f"[BOA UPDATE]   updated weights: {self.weights}")
         else:
             # Standard exponential weighting
@@ -208,7 +260,7 @@ def fit_predict_AgACI(
     alpha: float = 0.1,
     learning_rate: float = 0.5,
     use_gradient: bool = True,
-    lr_schedule: str = 'constant',
+    lr_schedule: str = 'adaptive',
     verbose: bool = False
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
@@ -254,9 +306,11 @@ def fit_predict_AgACI(
         print(f"[FIT_PREDICT_AGACI] Quantile levels: tau_lower={alpha/2:.4f}, tau_upper={1-alpha/2:.4f}")
 
     # Initialize BOA aggregators for lower and upper bounds separately
-    print(f"\n[FIT_PREDICT_AGACI] Initializing BOA for lower bounds...")
+    if verbose:
+        print(f"\n[FIT_PREDICT_AGACI] Initializing BOA for lower bounds...")
     boa_lower = BOA(n_experts, learning_rate, use_gradient, lr_schedule, verbose=verbose)
-    print(f"\n[FIT_PREDICT_AGACI] Initializing BOA for upper bounds...")
+    if verbose:
+        print(f"\n[FIT_PREDICT_AGACI] Initializing BOA for upper bounds...")
     boa_upper = BOA(n_experts, learning_rate, use_gradient, lr_schedule, verbose=verbose)
 
     # Quantile levels
@@ -322,9 +376,9 @@ def run_agaci(
     alpha: float = 0.1,
     eta: float = 0.1,
     use_gradient: bool = True,
-    lr_schedule: str = 'constant',
+    lr_schedule: str = 'adaptive',
     verbose: bool = False,
-    coverage_loss: bool = True,
+    coverage_loss: bool = False,
     width_penalty: float = 0.1,
 ) -> dict:
     """

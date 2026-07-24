@@ -375,6 +375,7 @@ def run_task2_for_dataset(dataname, args):
                 'uq': uq,
                 'lq': lq,
                 'test_len': ds["test_len"],
+                'target_dim': int(ds.get("target_dim", 0)),
             }
 
         except Exception as e:
@@ -394,6 +395,13 @@ def run_task2_for_dataset(dataname, args):
             else:
                 d_dim_val = 2  # default fallback
 
+        predict_dim = cached.get('predict_dim', 1)
+        try:
+            predict_dim = int(np.asarray(predict_dim).reshape(-1)[0])
+        except (TypeError, ValueError, IndexError):
+            predict_dim = 1
+        target_dim = 0 if dataname == "Pernod" else max(0, predict_dim - 1)
+
         ds3m_result = {
             'y_true': cached['y_true'],
             'y_pred': cached['y_pred_mean'],
@@ -402,29 +410,16 @@ def run_task2_for_dataset(dataname, args):
             'uq': cached.get('y_uq'),
             'lq': cached.get('y_lq'),
             'test_len': int(cached['test_len']),
+            'target_dim': target_dim,
         }
 
     test_len = ds3m_result['test_len']
 
-    # Apply offset correction for remove_residual datasets
+    # Forecasts and observations are already reconstructed and aligned in
+    # ds3m_utils.forecast.  Do not alter them post hoc using the test outcomes.
     y_pred = ds3m_result['y_pred']
     y_true = ds3m_result['y_true']
-    if y_pred.ndim > 1:
-        y_pred_1d = y_pred[:, 0].copy()
-        y_true_1d = y_true[:, 0]
-    else:
-        y_pred_1d = y_pred.copy()
-        y_true_1d = y_true
-
-    offset = y_pred_1d.mean() - y_true_1d.mean()
-    y_range = y_true_1d.max() - y_true_1d.min()
-    if y_range > 0 and abs(offset) > 0.1 * y_range:
-        print(f"  Applying offset correction: {offset:.2f}")
-        if y_pred.ndim > 1:
-            ds3m_result['y_pred'] = y_pred.copy()
-            ds3m_result['y_pred'][:, 0] -= offset
-        else:
-            ds3m_result['y_pred'] = y_pred - offset
+    target_dim = int(ds3m_result.get('target_dim', 0))
 
     # Run Ruptures on FULL series (not just test tail)
     # This is the FIX for the normalization issue
@@ -441,7 +436,8 @@ def run_task2_for_dataset(dataname, args):
         if cached is not None and 'data' in cached and cached['data'] is not None:
             full_data = cached['data']
             if full_data.ndim > 1:
-                full_series_1d = full_data[:, 0]
+                td = min(target_dim, full_data.shape[1] - 1)
+                full_series_1d = full_data[:, td]
             else:
                 full_series_1d = full_data
             print(f"    Using full series: {len(full_series_1d)} points (test_len={test_len})")
@@ -449,7 +445,8 @@ def run_task2_for_dataset(dataname, args):
             # Fallback: use y_true if full data not available
             print(f"    Warning: Full series not in cache, using y_true (may cause normalization issues)")
             if y_true.ndim > 1:
-                full_series_1d = y_true[:, 0]
+                td = min(target_dim, y_true.shape[1] - 1)
+                full_series_1d = y_true[:, td]
             else:
                 full_series_1d = y_true
 
@@ -676,7 +673,7 @@ def main():
                         help="Toy CPD: match tolerance in time steps for precision/recall (default: ±5)")
     parser.add_argument("--eval-full-series", action="store_true",
                         help="For Toy: evaluate on full series (train+test) instead of test-only. "
-                             "Gives n=77 switches instead of n=1 for better statistics.")
+                             "Uses all available ground-truth switches instead of the test-tail subset.")
     args = parser.parse_args()
 
     print("="*70)
