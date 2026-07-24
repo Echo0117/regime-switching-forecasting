@@ -391,7 +391,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tiers", default="1,2,3")
     parser.add_argument("--alpha", type=float, default=0.10)
-    parser.add_argument("--n-seeds", type=int, default=60)
+    parser.add_argument("--n-seeds", type=int, default=200)
     parser.add_argument("--quick", action="store_true", help="fewer seeds for a smoke test")
     args = parser.parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
