@@ -1,11 +1,11 @@
 """
-Task 1: Forecasting Performance Comparison for Monthly Report
+Task 1: Forecasting performance comparison (paper Table 1).
 
-Generates professional forecasting comparison plots for ALL original datasets.
-Uses models from competitor_models.py: AR, S4, MCD (MC-Dropout GRU), GP, CPD (Ruptures), DS3M
-Adds comprehensive metrics: RMSE, R2, MAE, MAPE on each subplot.
+Benchmarks the DS3M forecaster against the baselines in competitor_models.py --
+AR, S4, MCD (MC-Dropout GRU), GP, CPD (ruptures) -- and reports RMSE, R2, MAE
+and MAPE on the test set, together with per-dataset overlay figures.
 
-Datasets: Toy, Electricity, Hangzhou, Lorenz, Pacific, Seattle, Sleep, Unemployment, Pernod
+Datasets: Toy, Sleep, Unemployment, Electricity, Hangzhou.
 """
 
 import os
@@ -19,7 +19,6 @@ import argparse
 import warnings
 from sklearn.metrics import r2_score, mean_absolute_error
 from sklearn.linear_model import Ridge
-import json
 
 warnings.filterwarnings("ignore")
 
@@ -30,7 +29,7 @@ if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
 from experiments.competitor_models import (
-    S4Regressor, MCDropoutGRU, GPTorchSparse, RupturesSegmentedLinear, DS3MWrapper
+    S4Regressor, MCDropoutGRU, GPRegressor, RupturesSegmentedLinear, DS3MWrapper
 )
 
 # Output directory - save to overleaf_upload
@@ -68,27 +67,6 @@ DATASET_CONFIG = {
         'predict_dim': 80,
         'description': 'Hangzhou metro traffic'
     },
-    'Lorenz': {
-        'test_len': 1000,
-        'lags': 5,
-        'dim': _ds3m_target_dim(10),       # 9
-        'predict_dim': 10,
-        'description': 'Lorenz attractor'
-    },
-    'Pacific': {
-        'test_len': 60,
-        'lags': 24,
-        'dim': _ds3m_target_dim(2520),     # 2519
-        'predict_dim': 2520,
-        'description': 'Pacific SST'
-    },
-    'Seattle': {
-        'test_len': 1440,
-        'lags': 12,
-        'dim': _ds3m_target_dim(323),      # 322
-        'predict_dim': 323,
-        'description': 'Seattle traffic speed'
-    },
     'Sleep': {
         'test_len': 800,
         'lags': 20,
@@ -103,13 +81,6 @@ DATASET_CONFIG = {
         'predict_dim': 1,
         'description': 'US unemployment rate'
     },
-    'Pernod': {
-        'test_len': 80,
-        'lags': 4,
-        'dim': _ds3m_target_dim(1),        # 0
-        'predict_dim': 1,
-        'description': 'Pernod sales volume'
-    },
 }
 
 GROUND_TRUTH_COLOR = '#1f3a5f'  # deep blue (avoid black for GT)
@@ -120,30 +91,9 @@ def load_original_data(dataname):
     data_dir = Path(f"Deep_Switching_State_Space_Model/data/{dataname}")
 
     if dataname == "Toy":
-        # Try multiple possible locations for Toy data
-        possible_paths = [
-            data_dir / "simulation_data_nonlinear_y.csv",
-            Path("Deep_Switching_State_Space_Model/data/Toy_og/simulation_data_nonlinear_y.csv"),
-            Path("Deep_Switching_State_Space_Model/data/Toy_exp1/simulation_data_nonlinear_y.csv"),
-        ]
-        for data_path in possible_paths:
-            if data_path.exists():
-                RawData = pd.read_csv(data_path, header=None).values.reshape(-1)
-                return RawData
-        raise FileNotFoundError(f"Toy data not found in any of: {possible_paths}")
-
-    elif dataname == "Lorenz":
-        json_path = data_dir / "lorenz.json"
-        with open(json_path) as f:
-            data_st_all = json.load(f)
-        data_st = np.array(data_st_all["data"])
-        data_st = data_st[:, 2000:5000]
-        # Set seed for reproducible noise
-        np.random.seed(0)
-        data_st = data_st + data_st[0].std(axis=0) * 0.001 * np.random.randn(data_st.shape[1], 10)
-        data_st = (data_st - data_st[0].mean(axis=0)) / data_st[0].std(axis=0)
-        RawData = data_st.transpose(1, 0, 2)
-        return RawData.reshape(-1, RawData.shape[-1])
+        data_path = data_dir / "simulation_data_nonlinear_y.csv"
+        RawData = pd.read_csv(data_path, header=None).values.reshape(-1)
+        return RawData
 
     elif dataname == "Sleep":
         data_path = data_dir / "b1.txt"
@@ -166,29 +116,12 @@ def load_original_data(dataname):
         RawData = RawData.transpose(1, 2, 0)
         return RawData.reshape(-1, RawData.shape[-1])
 
-    elif dataname == "Seattle":
-        npz_path = data_dir / "seattle.npz"
-        RawData = np.load(npz_path)["arr_0"].astype("float").transpose(1, 0)
-        return RawData
-
-    elif dataname == "Pacific":
-        tsv_path = data_dir / "pacific.tsv"
-        RawData = pd.read_csv(tsv_path, sep="\t", header=None).values.reshape(-1, 30*84)[3:]
-        return RawData
-
     elif dataname == "Electricity":
         csv_path = data_dir / "French_all.csv"
         df = pd.read_csv(csv_path)
         df = df[df["Date"] < "2019-12-31"]
         RawData = df["Load"].values
         return RawData.reshape(-1, 48)
-
-    elif dataname == "Pernod":
-        csv_path = data_dir / "pernod.csv"
-        df = pd.read_csv(csv_path, delimiter=';')
-        RawData = df['volume_so'].values
-        RawData = np.nan_to_num(RawData, nan=0.0)
-        return RawData
 
     else:
         raise ValueError(f"Unknown dataset: {dataname}")
@@ -337,7 +270,7 @@ def compute_metrics(y_true, y_pred):
 
     try:
         r2 = r2_score(y_t, y_p)
-    except:
+    except ValueError:
         r2 = np.nan
 
     return {'RMSE': rmse, 'MAE': mae, 'MAPE': mape, 'R2': r2}
@@ -349,10 +282,7 @@ def run_comparison(
     verbose=True,
     test_extra=0,
     gp_max_lags=12,
-    use_ds3m_target=False,       # DEPRECATED: dim now always matches DS3M
-    ds3m_target_datasets=None,   # DEPRECATED: dim now always matches DS3M
     ds3m_force_new=False,
-    pernod_test_len=None,
     dim_overrides=None,
     use_multidim=False,
 ):
@@ -366,8 +296,6 @@ def run_comparison(
         raise ValueError(f"Unknown dataset: {dataname}")
 
     test_len = config['test_len'] + int(test_extra)
-    if dataname == "Pernod" and pernod_test_len is not None:
-        test_len = int(pernod_test_len)
     lags = config['lags']
     dim = config['dim']
 
@@ -454,7 +382,7 @@ def run_comparison(
         results['metrics']['AR'] = compute_metrics(y_test, pred)
         print(f"    RMSE: {results['metrics']['AR']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
+        raise RuntimeError("AR baseline failed") from e
 
     # 2. S4
     print("\n  [2/6] S4...")
@@ -499,7 +427,7 @@ def run_comparison(
         results['metrics']['MCD'] = compute_metrics(y_test, pred)
         print(f"    RMSE: {results['metrics']['MCD']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
+        raise RuntimeError("MC-Dropout baseline failed") from e
 
     # 4. GP
     print("\n  [4/6] GP (Sparse)...")
@@ -509,21 +437,15 @@ def run_comparison(
             # For Toy: use more training data, all lags, and better hyperparameters
             max_train = min(1000, len(X_train))
             gp_lags = lags  # Use all lags for Toy
-            gp_inducing = 128
-            gp_iters = 300
-            gp_lr = 0.05
         else:
             # For other datasets: use previous settings
             max_train = min(500, len(X_train))
             gp_lags = min(int(gp_max_lags), lags)
-            gp_inducing = 64
-            gp_iters = 150
-            gp_lr = 0.01
 
         X_train_gp = X_train_s[-max_train:, -gp_lags:]
         y_train_gp = y_train_s[-max_train:]
         X_test_gp = X_test_s[:, -gp_lags:]
-        gp = GPTorchSparse(lags=gp_lags, num_inducing=gp_inducing, iters=gp_iters, lr=gp_lr, device=device)
+        gp = GPRegressor(lags=gp_lags)
         gp.fit(X_train_gp, y_train_gp)
         pred = gp.predict(X_test_gp)
         pred = pred * y_std + y_mean
@@ -531,7 +453,7 @@ def run_comparison(
         results['metrics']['GP'] = compute_metrics(y_test, pred)
         print(f"    RMSE: {results['metrics']['GP']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
+        raise RuntimeError("GP baseline failed") from e
 
     # 5. CPD (Ruptures + Linear)
     print("\n  [5/6] CPD (Ruptures)...")
@@ -543,7 +465,7 @@ def run_comparison(
         results['metrics']['CPD'] = compute_metrics(y_test, pred)
         print(f"    RMSE: {results['metrics']['CPD']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
+        raise RuntimeError("CPD forecasting baseline failed") from e
 
     # 6. DS3M
     print("\n  [6/6] DS3M...")
@@ -593,7 +515,7 @@ def run_comparison(
         else:
             print(f"    RMSE: {results['metrics']['DS3M']['RMSE']:.4f}")
     except Exception as e:
-        print(f"    Failed: {e}")
+        raise RuntimeError("DS3M forecast failed") from e
 
     return results
 
@@ -859,68 +781,6 @@ def create_summary_tables(all_results):
     return df_rmse, df_r2, df_mape
 
 
-def create_summary_heatmap(all_results):
-    """Create visual summary heatmap of RMSE across all datasets and methods."""
-    methods = ['AR', 'S4', 'MCD', 'GP', 'CPD', 'DS3M']
-    datasets = [d for d in all_results.keys() if all_results[d] is not None]
-
-    if len(datasets) == 0:
-        return None
-
-    rmse_matrix = []
-    for dataset in datasets:
-        row = []
-        for method in methods:
-            m = all_results[dataset]['metrics'].get(method, {})
-            row.append(m.get('RMSE', np.nan))
-        rmse_matrix.append(row)
-
-    rmse_matrix = np.array(rmse_matrix)
-
-    # Normalize per-row for visualization
-    rmse_norm = np.zeros_like(rmse_matrix)
-    for i in range(len(datasets)):
-        row_min = np.nanmin(rmse_matrix[i])
-        row_max = np.nanmax(rmse_matrix[i])
-        if row_max > row_min:
-            rmse_norm[i] = (rmse_matrix[i] - row_min) / (row_max - row_min)
-        else:
-            rmse_norm[i] = 0.5
-
-    fig, ax = plt.subplots(figsize=(10, max(6, len(datasets)*0.8)))
-
-    im = ax.imshow(rmse_norm, cmap='RdYlGn_r', aspect='auto', vmin=0, vmax=1)
-
-    # Text annotations
-    for i in range(len(datasets)):
-        for j in range(len(methods)):
-            val = rmse_matrix[i, j]
-            text = 'N/A' if np.isnan(val) else f'{val:.2f}'
-            color = 'white' if rmse_norm[i, j] > 0.5 else 'black'
-            ax.text(j, i, text, ha='center', va='center', color=color, fontsize=9)
-
-    ax.set_xticks(np.arange(len(methods)))
-    ax.set_yticks(np.arange(len(datasets)))
-    ax.set_xticklabels(methods, fontsize=10)
-    ax.set_yticklabels(datasets, fontsize=10)
-
-    ax.set_xlabel('Method', fontsize=11)
-    ax.set_ylabel('Dataset', fontsize=11)
-    ax.set_title('RMSE Comparison (Green=Best, Red=Worst)\nValues shown, colors normalized per row',
-                 fontsize=12, fontweight='bold')
-
-    cbar = plt.colorbar(im, ax=ax, shrink=0.6)
-    cbar.set_label('Relative RMSE (0=Best, 1=Worst)', fontsize=10)
-
-    plt.tight_layout()
-    save_path = OUTPUT_DIR / "task1_summary_heatmap.png"
-    plt.savefig(save_path, dpi=200, bbox_inches='tight',
-                facecolor='white', edgecolor='none')
-    plt.close()
-    print(f"\nSaved heatmap: {save_path}")
-    return save_path
-
-
 def scan_ds3m_dims(datasets, top_k=5, metric="RMSE"):
     """Scan cached DS3M forecasts to find best target dim per dataset."""
     from experiments.utils.experiments_utils import load_forecast
@@ -971,7 +831,7 @@ def main():
     parser = argparse.ArgumentParser(description="Task 1: Forecasting Comparison")
     parser.add_argument("--datasets", nargs="+",
                         default=["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
-                        help="Datasets to evaluate (Pernod requires proprietary data; pass it explicitly if available)")
+                        help="Released datasets to evaluate")
     parser.add_argument("--device", type=str, default="cpu",
                         help="Device (cpu or cuda)")
     parser.add_argument("--plot-range", type=int, default=200,
@@ -980,16 +840,10 @@ def main():
                         help="Extra test points to extend beyond dataset default")
     parser.add_argument("--gp-max-lags", type=int, default=12,
                         help="Max lag features used by GP (last-k lags)")
-    parser.add_argument("--use-ds3m-target", action="store_true",
-                        help="Use DS3M target_dim (predict_dim-1) for multivariate datasets")
-    parser.add_argument("--ds3m-target-datasets", nargs="+", default=[],
-                        help="Datasets that should use DS3M target_dim override")
     parser.add_argument("--ds3m-force-new", action="store_true",
                         help="Ignore DS3M cache and recompute forecasts")
-    parser.add_argument("--pernod-test-len", type=int, default=None,
-                        help="Override Pernod test length (e.g., 80)")
     parser.add_argument("--dim-override", nargs="+", default=[],
-                        help="Per-dataset target dim overrides, e.g., Pacific=100 Seattle=10")
+                        help="Per-dataset target-dimension overrides, e.g. Hangzhou=79")
     parser.add_argument("--scan-ds3m-dims", nargs="+", default=[],
                         help="Scan cached DS3M forecasts to find best dims")
     parser.add_argument("--scan-top-k", type=int, default=5,
@@ -1035,10 +889,7 @@ def main():
                 device=args.device,
                 test_extra=args.test_extra,
                 gp_max_lags=args.gp_max_lags,
-                use_ds3m_target=args.use_ds3m_target,
-                ds3m_target_datasets=args.ds3m_target_datasets,
                 ds3m_force_new=args.ds3m_force_new,
-                pernod_test_len=args.pernod_test_len,
                 dim_overrides=dim_overrides,
             )
             all_results[dataname] = results
@@ -1053,10 +904,14 @@ def main():
             traceback.print_exc()
             all_results[dataname] = None
 
+    failed = [name for name, result in all_results.items() if result is None]
+    if failed:
+        joined = ", ".join(failed)
+        raise RuntimeError(f"forecasting comparison failed for: {joined}")
+
     # Create summary
     if any(r is not None for r in all_results.values()):
         create_summary_tables(all_results)
-        create_summary_heatmap(all_results)
 
     print(f"\n{'='*70}")
     print(f"Done! All figures saved to: {OUTPUT_DIR}")

@@ -1,7 +1,7 @@
 """Publication figure: switch-localization gallery (one window per dataset).
 
-One representative switch window per dataset (Toy, Sleep, Unemployment,
-Electricity, Hangzhou, and Pernod when its data is available), showing the
+One representative switch window per released dataset (Toy, Sleep,
+Unemployment, Electricity and Hangzhou), showing the
 |DS3M residual| signal and all four localization sets (Bayes, raw MCP, bootstrap,
 and candidate-wise permutation), the DS3M-inferred switch, and -- for Toy, which
 has ground truth -- the true switch.  Sets are rendered as their actual connected
@@ -26,7 +26,7 @@ from matplotlib.patches import Patch
 
 import regime_localization_experiment as rle
 import calibrated_localization as clz
-import changepoint_conformal_demos as cp
+import mcp_localization as cp
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent          # experiments/localization/ -> repo root
@@ -40,7 +40,10 @@ C_DS3M = "#3d8a5a"   # green: DS3M point estimate
 C_TRUE = "#222222"   # near-black: ground truth
 C_SERIES = "#9a9a9a" # recessive series trace
 
-PAPER_DATASETS = ["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou", "Pernod"]
+PAPER_DATASETS = ["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"]
+# Panel titles.  Override here if a dataset should be published under a
+# different name than its cache key.
+DISPLAY_NAMES = {}
 ALPHA = 0.10
 MIN_SIZE = 10
 
@@ -54,7 +57,7 @@ METHOD_STYLES = (
 
 def _toy_true_switches():
     d_true = np.loadtxt(
-        PROJECT_ROOT / "Deep_Switching_State_Space_Model/data/Toy_og/simulation_data_nonlinear_d.csv"
+        PROJECT_ROOT / "Deep_Switching_State_Space_Model/data/Toy/simulation_data_nonlinear_d.csv"
     ).astype(int)
     return d_true
 
@@ -130,7 +133,7 @@ def _localization_sets(y: np.ndarray, seed: int = 7):
     }
 
 
-def _draw_set_track(ax, values, total, y0, height, color, n, fontsize=4.8):
+def _draw_set_track(ax, values, total, y0, height, color, n, fontsize=4.1):
     """Draw one method's candidate set as its true connected components.
 
     Method identity is carried by colour + fixed row order (see the shared
@@ -163,8 +166,7 @@ def make_gallery():
     """Compact switch-localization gallery, one representative switch window per
     dataset in a 2x3 grid with a single shared legend above the panels.
 
-    Datasets whose cached forecast is unavailable are skipped automatically (so
-    the proprietary Pernod panel simply disappears when its data is not present).
+    Datasets whose cached forecast is unavailable are skipped automatically.
     Axis labels are shared and the four method rows keep a fixed top-to-bottom
     order (Bayes, MCP, Boot, Perm), so identity is read once from the legend.
     """
@@ -177,8 +179,8 @@ def make_gallery():
         if w is not None:
             panels.append((name, w))
 
-    fig, axes = plt.subplots(2, 3, figsize=(8.0, 2.7), layout="constrained")
-    fig.get_layout_engine().set(h_pad=0.015, w_pad=0.02, hspace=0.02, wspace=0.05)
+    fig, axes = plt.subplots(2, 3, figsize=(8.0, 2.35), layout="constrained")
+    fig.get_layout_engine().set(h_pad=0.008, w_pad=0.02, hspace=0.01, wspace=0.05)
     flat = axes.ravel()
     for ax in flat:
         ax.set_visible(False)
@@ -192,9 +194,9 @@ def make_gallery():
         ax.plot(np.arange(n), y, color=C_SERIES, lw=0.8, zorder=1)
         ymin, ymax = float(np.min(y)), float(np.max(y))
         span = ymax - ymin + 1e-9
-        track_height = 0.06 * span
-        track_gap = 0.028 * span
-        track_start = ymax + 0.035 * span
+        track_height = 0.055 * span
+        track_gap = 0.036 * span
+        track_start = ymax + 0.030 * span
         # Top-to-bottom order in the finished figure is Bayes, MCP, Boot, Perm.
         for row, (label, color) in enumerate(reversed(METHOD_STYLES)):
             values, total = method_sets[label]
@@ -204,12 +206,13 @@ def make_gallery():
             ax.axvline(ds3m_local, color=C_DS3M, ls=":", lw=1.3, zorder=2)
         if true_local is not None:
             ax.axvline(true_local, color=C_TRUE, ls="--", lw=1.2, zorder=3)
-        ax.set_title(f"{name} (GT)" if true_local is not None else name,
-                     fontsize=8.5, fontweight="bold", pad=1)
-        ax.set_ylim(ymin - 0.05 * span, ymax + 0.42 * span)
+        title = DISPLAY_NAMES.get(name, name)
+        ax.set_title(f"{title} (GT)" if true_local is not None else title,
+                     fontsize=7.5, fontweight="bold", pad=0.5)
+        ax.set_ylim(ymin - 0.04 * span, ymax + 0.44 * span)
         ax.set_xlim(0, n - 1)
         ax.set_xticks([0, 20, 40, 60, 80])
-        ax.tick_params(labelsize=6.5, length=2, pad=1)
+        ax.tick_params(labelsize=6.0, length=1.8, pad=0.8)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         for side in ("left", "bottom"):
@@ -225,12 +228,12 @@ def make_gallery():
         Line2D([], [], color=C_TRUE, ls="--", lw=1.2, label="True switch (Toy)"),
     ]
     fig.legend(
-        handles=handles, loc="outside upper center", ncol=6, fontsize=6.5,
-        frameon=False, handlelength=1.2, handletextpad=0.4, columnspacing=0.9,
+        handles=handles, loc="outside upper center", ncol=6, fontsize=6.2,
+        frameon=False, handlelength=1.1, handletextpad=0.35, columnspacing=0.8,
     )
 
-    fig.supxlabel("time (window)", fontsize=8)
-    fig.supylabel(r"$|$DS$^3$M residual$|$ (std.)", fontsize=8)
+    fig.supxlabel("time (window)", fontsize=7.5)
+    fig.supylabel(r"$|$DS$^3$M residual$|$ (std.)", fontsize=7.5)
     fig.savefig(OUT / "fig_localization_gallery.png", dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved {OUT}/fig_localization_gallery.png")

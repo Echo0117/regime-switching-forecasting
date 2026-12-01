@@ -9,10 +9,29 @@ __pycache__/
 # IDE
 .vscode/
 
+# Virtual environments
+.venv/
+venv/
+
 # Generated outputs (regenerable — figures, tables, CSV summaries)
 output/
 figures/
 *.log
+
+# Build artefacts of make_supplementary.sh: the zip itself and any directory it
+# was unpacked into for testing.  Without this the packager re-ingests its own
+# output (and the .venv inside it) on the next run.
+supplementary*.zip
+supplementary*/
+
+# --------------------------------------------------------------------------
+# Confidential data.  The "Sales" series is a proprietary third-party dataset
+# and must never be committed or shipped in a supplementary bundle. The data,
+# checkpoint and forecast cache are kept outside the released implementation.
+# --------------------------------------------------------------------------
+Deep_Switching_State_Space_Model/data/Sales/
+Deep_Switching_State_Space_Model/results/checkpoints/Sales/
+cached_forecasts/Sales_*.npz
 
 # NOTE: cached_forecasts/ (DS3M forecast caches), Deep_Switching_State_Space_Model/
 # results/checkpoints/ (trained models), and *.npz data files ARE committed so the

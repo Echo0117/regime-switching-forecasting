@@ -2,8 +2,8 @@
 """
 Generate synthetic data for Experiment 2: Controlled Variance Study with AR/ARMA Time Series
 
-"one switch. Before a time series with homogeneous variance v_1, after v_2.
- It could AR time series..."
+Design: one switch, with homogeneous variance V1 before the switch and
+homogeneous variance V2 after it, on an autocorrelated (AR/ARMA) series.
 
 This script generates test data with:
 - ONE switch point (regime change)
@@ -72,7 +72,6 @@ Each file contains:
 import numpy as np
 import pandas as pd
 import os
-from pathlib import Path
 import matplotlib.pyplot as plt
 
 
@@ -207,8 +206,8 @@ def generate_one_switch_data(
     """
     Generate test data with one switch and controlled variances using AR or ARMA time series.
 
-    Following Marianne's requirement:
-    "one switch. Before a time series with homogeneous variance v_1, after v_2."
+    Design: one switch, with homogeneous variance V1 before the switch and
+    homogeneous variance V2 after it.
 
     Parameters
     ----------
@@ -436,10 +435,10 @@ def generate_all_experiment2_data(
     with open(metadata_file, 'w') as f:
         f.write(f"Experiment 2: {model_name} Time Series with Controlled Variance - Metadata\n")
         f.write("=" * 80 + "\n\n")
-        f.write("Following Marianne's requirement:\n")
-        f.write("'one switch. Before a time series with homogeneous variance v_1, after v_2.'\n\n")
+        f.write("Design: a single switch, with homogeneous variance V1 before the\n")
+        f.write("switch and homogeneous variance V2 after it.\n\n")
         f.write(f"Total test sets generated: {len(metadata_list)}\n")
-        f.write(f"Training set: First 1500 points (from original Toy)\n")
+        f.write("Training set: First 1500 points (from original Toy)\n")
         f.write(f"Test length (T): {T_test}\n")
         f.write(f"Switch index (within test): {switch_idx}\n")
         f.write(f"Mean before switch (mean1): {mean1}\n")
@@ -762,7 +761,7 @@ if __name__ == "__main__":
         switch_idx=250,
         mean1=-20.0,   # Mean before switch
         mean2=2.0,     # Mean after switch
-        variance_levels=[0.5, 2.0, 10.0, 20.0],  # 包含低方差(0.5~2.0)和高方差(10.0~20.0)
+        variance_levels=[0.5, 2.0, 10.0, 20.0],  # spans low (0.5-2.0) and high (10.0-20.0) variance
         ar_coef=0.5,  # AR(1) coefficient for temporal autocorrelation
         ma_coef=ma_coef,  # MA(1) coefficient for ARMA model
         model_type=model_type,
@@ -798,7 +797,7 @@ if __name__ == "__main__":
         print("  ✓ AR(1) time series (not white noise)")
         print("  ✓ Temporal autocorrelation: ACF(lag=1) ≈ 0.5")
     print("  ✓ Homogeneous variance within each regime")
-    print("  ✓ Follows Marianne's requirement")
+    print("  ✓ Single switch with homogeneous per-regime variance")
     print("  ✓ DS3M format: 5 CSV files per dataset")
     print("  ✓ Training set (first 1500 points) from original Toy")
     print(f"  ✓ Test set (last 500 points) with {model_type}(1{',' if model_type == 'ARMA' else ''}{1 if model_type == 'ARMA' else ''}) time series")

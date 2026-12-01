@@ -16,7 +16,6 @@ import torch.utils.data
 import torch.utils
 import torch
 import seaborn as sns
-import matplotlib
 matplotlib.use('Agg')  # Set backend before importing pyplot
 warnings.filterwarnings("ignore")
 
@@ -38,15 +37,6 @@ parser.add_argument('--seed', type=int, default=3)
 parser.add_argument('--data-dir', type=str, default=None,
                     help='custom data directory (e.g., data/Toy_exp2_V1_0.5_V2_1.0)')
 
-# cmd = ['-p', "Toy"]
-# cmd = ['-p', "Lorenz"]
-# cmd = ['-p', "Sleep"]
-# cmd = ['-p', "Unemployment"]
-# cmd = ['-p', "Hangzhou"]
-# cmd = ['-p', "Seattle", '--train']
-# cmd = ['-p', "Pacific"]
-# cmd = ['-p', "Electricity"]
-# args = parser.parse_args(cmd)
 args = parser.parse_args()
 print(args)
 
@@ -102,45 +92,6 @@ if dataname == 'Toy' or dataset_id.startswith('Toy'):
     RawDataOriginal = pd.read_csv(csv_path, header=None).values
     print(f"Loaded data from: {csv_path}")
     RawDataOriginal = RawDataOriginal.reshape(-1, 1, 1)
-
-# %%
-if dataname == 'Lorenz':
-
-    freq = 1
-    test_len = 1000
-    timestep = 5
-    predict_dim = 10
-    look_back = timestep
-
-    # hyperparameters
-    x_dim = predict_dim  # Dimension of x
-    y_dim = predict_dim  # Dimension of y #equal to predict_len
-    h_dim = 20  # Dimension of the hidden states in RNN
-    z_dim = 3  # Dimension of the latent variable z
-    d_dim = 2  # Dimension of the latent variable d
-    n_layers = 1  # Number of the layers of the RNN
-    clip = 10  # Gradient clips
-    learning_rate = 1e-3  # Learning rate
-    batch_size = 64  # Batch size
-    n_epochs = 300
-
-    import json
-    f = open("data/Lorenz/lorenz.json")
-    data_st_all = json.load(f)
-    D = len(data_st_all['data'][0][0])
-    factors_true = torch.FloatTensor(data_st_all['factors'])
-    z_true = torch.FloatTensor(data_st_all['latents'])
-    z_true = z_true[:, 2000:5000]
-    data_st = np.array(data_st_all['data'])
-    data_st = data_st[:, 2000:5000]
-    data_st = data_st + \
-        data_st[0].std(axis=0)*0.001 * \
-        np.random.randn(data_st.shape[1], 10)  # added noise
-    data_st = (data_st-data_st[0].mean(axis=0))/data_st[0].std(axis=0)  # added
-    states = np.zeros(z_true.numpy().shape[0:2])
-    states[z_true.numpy()[:, :, 0] > 0] = 1
-    states = torch.LongTensor(states)
-    RawDataOriginal = data_st.transpose(1, 0, 2)
 
 # %%
 if dataname == 'Sleep':
@@ -218,64 +169,6 @@ if dataname == "Hangzhou":
     RawDataOriginal.shape
 
 # %%
-if dataname == "Seattle":
-    remove_residual = True
-    bidirection = True
-
-    freq = 288
-    test_len = 5 * freq
-    timestep = 12  # 24 #int(freq/3)
-    predict_dim = 323
-
-    # hyperparameters
-    x_dim = predict_dim  # Dimension of x
-    y_dim = predict_dim  # Dimension of y #equal to predict_len
-    h_dim = 40  # Dimension of the hidden states in RNN
-    z_dim = 10  # Dimension of the latent variable z
-    d_dim = 2  # Dimension of the latent variable d
-    n_layers = 1  # Number of the layers of the RNN
-    clip = 10  # Gradient clips
-    learning_rate = 1e-2  # Learning rate
-    batch_size = 64  # Batch size
-    n_epochs = 100
-
-    # Dataset Preprocessing
-    RawDataOriginal = np.load(
-        "data/Seattle/seattle.npz")['arr_0'].astype('float').transpose(1, 0)
-    RawDataOriginal = RawDataOriginal.reshape(
-        (-1, freq, RawDataOriginal.shape[1]))
-    RawDataOriginal.shape
-
-# %%
-if dataname == "Pacific":
-
-    remove_mean = True
-    bidirection = True
-
-    freq = 12
-    test_len = 5 * freq
-    timestep = 24  # 12#freq*3
-    predict_dim = 2520
-
-    # hyperparameters
-    x_dim = predict_dim  # Dimension of x
-    y_dim = predict_dim  # Dimension of y #equal to predict_len
-    h_dim = 200  # Dimension of the hidden states in RNN
-    z_dim = 50  # Dimension of the latent variable z
-    d_dim = 2  # Dimension of the latent variable d
-    n_layers = 1  # Number of the layers of the RNN
-    clip = 10  # Gradient clips
-    learning_rate = 1e-3  # Learning rate
-    batch_size = 64  # Batch size
-    n_epochs = 100
-
-    # Dataset Preprocessing
-    RawDataOriginal = pd.read_csv(
-        'data/Pacific/pacific.tsv', sep='\t', header=None).values.reshape(-1, 30*84)[3:]
-    RawDataOriginal = RawDataOriginal.reshape(-1, 12, RawDataOriginal.shape[1])
-    RawDataOriginal.shape
-
-# %%
 if dataname == 'Electricity':
 
     freq = 1
@@ -301,32 +194,6 @@ if dataname == 'Electricity':
     RawDataOriginal = RawDataOriginal.reshape(-1, 1, predict_dim)
 
 # %%
-if dataname == 'Pernod':
-
-    freq = 1
-    timestep = 4  # Weekly data, use 4 weeks lookback
-    predict_dim = 1  # Univariate: volume_so only
-    test_len = 260  # ~5 years of weekly data for testing
-    DataPath = f'{data_dir}/pernod.csv'
-
-    x_dim = predict_dim  # Dimension of x
-    y_dim = predict_dim  # Dimension of y (autoregressive)
-    h_dim = 50  # Dimension of the hidden states in RNN
-    z_dim = 10  # Dimension of the latent variable z
-    d_dim = 2  # Dimension of the latent variable d
-    n_layers = 1  # Number of the layers of the RNN
-    clip = 10  # Gradient clips
-    learning_rate = 1e-3  # Learning rate
-    batch_size = 64  # Batch size
-    n_epochs = 100  # Number of epochs for training
-
-    df = pd.read_csv(DataPath, delimiter=';')
-    feature_cols = ['volume_so']
-    RawDataOriginal = df[feature_cols].values
-    # Handle missing values (replace with 0)
-    RawDataOriginal = np.nan_to_num(RawDataOriginal, nan=0.0)
-    RawDataOriginal = RawDataOriginal.reshape(-1, 1, predict_dim)
-
 # %%
 if remove_mean:
     means = np.expand_dims(
@@ -348,13 +215,6 @@ if dataname == 'Unemployment':
     train_len = int(length)
     train_data = data[:train_len]
     valid_data = data[:train_len]
-    test_data = data[(-test_len-timestep-1):-1]
-
-elif dataname == 'Lorenz':
-    train_len = 1000 + timestep
-    valid_len = len(data) - train_len - test_len
-    train_data = data[:train_len]
-    valid_data = data[(train_len):(train_len+valid_len)]
     test_data = data[(-test_len-timestep-1):-1]
 
 elif dataname == 'Sleep':
@@ -415,10 +275,8 @@ testY = torch.from_numpy(testY).float()
 # Use dataset_id for directories (includes exp2 info if present)
 directoryBest = os.path.join("results", "checkpoints", dataset_id)
 figdirectory = os.path.join("figures")
-if not os.path.exists(directoryBest):
-    os.makedirs(directoryBest)
-if not os.path.exists(figdirectory):
-    os.makedirs(figdirectory)
+os.makedirs(directoryBest, exist_ok=True)
+os.makedirs(figdirectory, exist_ok=True)
 
 # Clean up old checkpoints when training from scratch
 if restore == False:
@@ -579,7 +437,7 @@ if restore == False:
                     'loss': checkpoint['loss'],
                 }, PATH)
 
-        # 训练后检查离散状态数
+        # check the number of discrete states after training
         _, _, _, _, forecast_d_MC_argmax, _, _ = forecast(
             model, testX, testY, forecaststep=1, MC_S=200)
         unique_states = len(np.unique(forecast_d_MC_argmax))
@@ -717,40 +575,6 @@ if dataname == 'Toy' or dataset_id.startswith('Toy'):
         dataname, d_original[-size:], DS3M, d_infer, res, type_val="")
 
 # %%
-if dataname == 'Lorenz':
-
-    trainX2 = torch.from_numpy(RawDataOriginal[:1000, :, :]).float().to(device)
-    trainY2 = torch.from_numpy(
-        RawDataOriginal[1:1001, :, :]).float().to(device)
-    all_d_t_sampled_plot_test, all_z_t_sampled_test, loss_test, all_d_posterior_test, all_z_posterior_mean_test = test(
-        model, trainX2, trainY2, 0, "test")
-    latents = z_true[0, 1:1001, :]
-    categories = all_d_t_sampled_plot_test[:, 1:, :].reshape(-1)
-    colormap = np.array(['r', 'b', 'g', 'y'])
-    from mpl_toolkits.mplot3d import Axes3D
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection='3d')
-    ax.scatter(latents[:, 0], latents[:, 1],
-               latents[:, 2], c=colormap[categories])
-    plt.savefig(figdirectory+"Prediction.png", format='png')
-    plt.show()
-
-    testX2 = torch.from_numpy(
-        RawDataOriginal[(-test_len-1):-1, :, :]).float().to(device)
-    testY2 = torch.from_numpy(
-        RawDataOriginal[-test_len:, :, :]).float().to(device)
-    all_d_t_sampled_plot_test, all_z_t_sampled_test, loss_test, all_d_posterior_test, all_z_posterior_mean_test = test(
-        model, testX2, testY2, 0, "test")
-    categories = all_d_t_sampled_plot_test[:, 1:, :].reshape(-1)
-
-    save_results_to_csv(dataname,
-                        states.numpy().reshape(-1)[-testX.shape[1]:],
-                        forecast_d_MC_argmax,
-                        categories,
-                        res,
-                        type_val="")
-
-# %%
 if dataname == 'Sleep':
 
     xticks_int = 100
@@ -825,63 +649,6 @@ if dataname == 'Hangzhou':
             size), testForecast_uq[:, station], testForecast_lq[:, station], color='grey', alpha=0.4)
         ax1.legend()
         sns.heatmap(1-forecast_d_MC_argmax.reshape(1, -1), linewidth=0,
-                    cbar=False, alpha=1, cmap=cmap, vmin=0, vmax=1, ax=ax2)
-
-        plt.suptitle('%s #%i' % (dataname, station))
-        plt.savefig(figdirectory+'Station %i' % (station)+'.png', format='png')
-        plt.show()
-
-    save_rmse_mape(dataname, res)
-
-    print("Long term:")
-    res, testForecast_mean, testOriginal, size, forecast_d_MC_argmax, testForecast_uq, testForecast_lq = forecast(
-        model, testX[:, 0:1, :], testY[:, 0:1, :], test_len, MC_S=200)
-
-    save_rmse_mape(dataname, res, "Long-term")
-
-# %%
-if dataname == 'Seattle':
-    for station in [0, 322]:
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 4),
-                                       sharex=True, gridspec_kw={'height_ratios': [3, 0.5]})
-        ax1.plot(testOriginal[:, station], label='original')
-        ax1.plot(testForecast_mean[:, station], label='predict')
-        ax1.plot(testForecast_uq[:, station], color='grey', alpha=0.8)
-        ax1.plot(testForecast_lq[:, station], color='grey', alpha=0.8)
-        ax1.fill_between(np.arange(
-            size), testForecast_uq[:, station], testForecast_lq[:, station], color='grey', alpha=0.4)
-        ax1.legend()
-        sns.heatmap(forecast_d_MC_argmax.reshape(1, -1), linewidth=0,
-                    cbar=False, alpha=1, cmap=cmap, vmin=0, vmax=1, ax=ax2)
-
-        plt.suptitle('%s #%i' % (dataname, station))
-        plt.savefig(figdirectory+'Station %i' % (station)+'.png', format='png')
-        plt.show()
-
-    save_rmse_mape(dataname, res)
-
-    print("Long term:")
-    res, testForecast_mean, testOriginal, size, forecast_d_MC_argmax, testForecast_uq, testForecast_lq = forecast(
-        model, testX[:, 0:1, :], testY[:, 0:1, :], test_len, MC_S=200)
-
-    save_rmse_mape(dataname, res, "Long-term")
-
-# %%
-if dataname == 'Pacific':
-
-    for station in [0, 840]:
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 4),
-                                       sharex=True, gridspec_kw={'height_ratios': [3, 0.5]})
-
-        ax1.plot(testOriginal[:, station], label='original')
-        ax1.plot(testForecast_mean[:, station], label='predict')
-        ax1.plot(testForecast_uq[:, station], color='grey', alpha=0.8)
-        ax1.plot(testForecast_lq[:, station], color='grey', alpha=0.8)
-        ax1.fill_between(np.arange(
-            size), testForecast_uq[:, station], testForecast_lq[:, station], color='grey', alpha=0.4)
-        ax1.legend()
-
-        sns.heatmap(forecast_d_MC_argmax.reshape(1, -1), linewidth=0,
                     cbar=False, alpha=1, cmap=cmap, vmin=0, vmax=1, ax=ax2)
 
         plt.suptitle('%s #%i' % (dataname, station))

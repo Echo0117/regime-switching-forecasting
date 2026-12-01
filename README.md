@@ -5,15 +5,15 @@ State-Space Model (DS3M)** forecaster, **Aggregated Adaptive Conformal Inference
 (AgACI)** for predictive uncertainty, and a **switch-localization uncertainty**
 layer that turns each detected regime boundary into a candidate set.
 
-The evaluation is organized as four tasks:
+## What produces what
 
-| Task | What it produces | Script |
-|------|------------------|--------|
-| **Task 1 – Forecasting** | Table 1, Figs. 1 & 5–10 (RMSE / MAPE / R²; DS3M vs AR, S4, MC-Dropout, GP, CPD) | `experiments/generate_forecasting_comparison.py` |
-| **Task 2 – Regime / change-point discovery** | Tables 2 & 3, Figs. 2 & 3 (DS3M vs `ruptures` Binseg/Pelt) | `experiments/generate_task2_cpd.py` |
-| **Task 2B – Switch localization** | Table 4, Fig. 4 (Bayesian HPD, Raw MCP, block bootstrap, block permutation) | `experiments/localization/regime_localization_experiment.py` (+ `regime_localization_gallery.py`) |
-| **Task 3 – Uncertainty quantification** | Table 5, Fig. 11 (Naive, Gaussian, Split CP, Rolling CP, ACI, AgACI) | `experiments/generate_task3_uq.py` |
-| **Task 4 – Controlled synthetic** | Figs. 12–14 (Heaviside mean shift, AR(1) variance sweep) | `experiments/generate_task4_controlled.py` |
+| Paper artefact | Script |
+|---|---|
+| **Table 1** — forecasting (RMSE / MAPE / R²: DS3M vs AR, S4, MCD, GP, CPD); Figs. 4–9 | `experiments/generate_forecasting_comparison.py` |
+| **Table 3** — regime / change-point discovery (DS3M vs `ruptures` Binseg & PELT); Figs. 1–2 | `experiments/generate_task2_cpd.py` |
+| **Table 2** — switch-localization coverage; Fig. 3 | `experiments/localization/regime_localization_experiment.py` and `regime_localization_gallery.py` |
+| **Table 4** — uncertainty quantification (Naive, Gaussian, Split CP, ACI, EnbPI, AgACI); Figs. 10 | `experiments/generate_task3_uq.py` |
+| Controlled synthetic studies; Figs. 11–13 | `experiments/generate_task4_controlled.py` |
 
 ## Installation
 
@@ -22,90 +22,109 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Python 3.10+ is recommended. Everything runs on CPU; pass `--device cuda`/`mps`
-where supported to use a GPU.
+Python 3.10+. Everything runs on CPU; Task 1 accepts `--device cuda`/`mps`.
+
+## Reproducing the paper
+
+Trained DS3M checkpoints and one-step forecast caches are committed, so nothing
+needs retraining. Run scripts **from the repository root unless noted below**.
+
+```bash
+# Table 1 + forecasting figures
+python experiments/generate_forecasting_comparison.py
+
+# Table 3 + regime heatmaps
+python experiments/generate_task2_cpd.py
+
+# Table 4 + coverage/width trade-off figures
+python experiments/generate_task3_uq.py
+
+# Table 2 — switch-localization coverage.  Run from the localization directory.
+cd experiments/localization
+python regime_localization_experiment.py     # --quick for a fast smoke test
+python regime_localization_gallery.py        # Fig. 3 gallery
+cd ../..
+
+# Controlled synthetic studies
+python experiments/generate_task4_controlled.py
+
+# Unit tests
+python -m unittest discover -s tests
+```
+
+Everything is written under `output/` (e.g. `output/task3_uq/task3_summary.csv`);
+`output/` is gitignored. Tasks 1–3 accept `--datasets ...` to select a subset.
+A missing forecast cache is regenerated from the corresponding DS3M checkpoint;
+`python experiments/rebuild_cache.py` rebuilds them all up front.
 
 ## Repository layout
 
 ```
 experiments/
-  generate_forecasting_comparison.py   # Task 1
-  generate_task2_cpd.py                # Task 2
-  generate_task3_uq.py                 # Task 3
-  generate_task4_controlled.py         # Task 4
-  generate_experiment2_data.py         # (optional) regenerates the Task 4 AR(1) synthetic series
+  generate_forecasting_comparison.py   # Table 1
+  generate_task2_cpd.py                # Table 3
+  generate_task3_uq.py                 # Table 4
+  generate_task4_controlled.py         # controlled synthetic studies
+  generate_experiment2_data.py         # (optional) regenerates the AR(1) synthetic series
   rebuild_cache.py                     # regenerate DS3M forecast caches from checkpoints
-  competitor_models.py                 # AR / S4 / MC-Dropout / GP / CPD baselines (Task 1)
-  ds3m_wrapper.py                      # thin builder around the DS3M backbone
-  localization/                        # switch-localization layer (Task 2B)
+  competitor_models.py                 # AR / S4 / MC-Dropout / GP / CPD baselines
+  localization/                        # switch-localization layer (Table 2, Fig. 3)
   utils/                               # ds3m_utils, acp_utils (ACI/AgACI), experiments_utils
 cached_forecasts/                      # DS3M one-step forecast caches (v3, committed)
 Deep_Switching_State_Space_Model/      # DS3M backbone + trained checkpoints + datasets
-AdaptiveConformalPredictionsTimeSeries/# AgACI / EnbPI backbone (models.py, agaci.py, enbpi/)
-s4/                                    # S4 backbone used by the Task 1 S4 baseline
+AdaptiveConformalPredictionsTimeSeries/# reduced vendored ACI reference implementation
+s4/                                    # reduced vendored S4D layer (Task 1 S4 baseline)
+tests/                                 # unit tests for the conformal/aggregation layer
 output/                                # all generated figures/tables/CSVs (gitignored)
 ```
 
-## Reproducing the paper
-
-Trained DS3M checkpoints and forecast caches are **committed**, so the tasks
-reproduce the paper numbers without retraining. Run scripts from the repo root.
-
-```bash
-# Task 1 — forecasting (Table 1, Figs 5–10)
-python experiments/generate_forecasting_comparison.py
-
-# Task 2 — regime / change-point discovery (Tables 2 & 3, Figs 2 & 3)
-python experiments/generate_task2_cpd.py
-
-# Task 3 — uncertainty quantification (Table 5, Fig 11)
-python experiments/generate_task3_uq.py
-
-# Task 2B — switch-localization coverage (Table 4). Run from the localization dir.
-cd experiments/localization
-python regime_localization_experiment.py         # add --quick for a fast smoke test
-python regime_localization_gallery.py            # Fig 4 gallery
-cd ../..
-
-# Task 4 — controlled synthetic studies (Figs 12–14)
-python experiments/generate_task4_controlled.py
-```
-
-Outputs are written under `output/` (e.g. `output/task3_uq/task3_summary.csv`).
-Each task accepts `--datasets ...` to select a subset. If a forecast cache is
-missing it is transparently regenerated from the corresponding DS3M checkpoint;
-you can also rebuild all caches up front with `python experiments/rebuild_cache.py`.
-
 ## Datasets
 
-The releasable datasets are **Toy** (synthetic, with ground-truth regimes; stored
-as `Toy_og`), **Sleep**, **Unemployment**, **Electricity**, and **Hangzhou**.
-They ship under `Deep_Switching_State_Space_Model/data/`.
+Included under `Deep_Switching_State_Space_Model/data/`:
 
-The **Pernod Ricard** sales series reported in the paper is commercially
-confidential and is **not** included. The code paths for it remain (pass
-`--datasets Pernod`) but require the proprietary data, checkpoint, and cache to
-be supplied locally.
+| Name | Directory | Source |
+|---|---|---|
+| Toy (synthetic, ground-truth regimes) | `Toy` | generated as in the DS3M reference implementation |
+| Sleep (respiration) | `Sleep` | as distributed with the DS3M reference implementation |
+| Unemployment (monthly US rate) | `Unemployment` | <https://fred.stlouisfed.org/series/UNRATE> |
+| Electricity (French half-hourly load) | `Electricity` | Xu, Chen, Goude and Yao (2021) |
+| Hangzhou (metro passenger flow) | `Hangzhou` | <https://tianchi.aliyun.com/competition/entrance/231708/> |
+| Controlled synthetic (Heaviside, AR(1) variance grid) | `Toy_exp1`, `Toy_exp2_V1_*_V2_*` | `experiments/generate_experiment2_data.py` |
 
-## Notes on reproduction
+### The Sales series is confidential and is not distributed
 
-* Task 3 reports every method on the same post-calibration horizon. `SplitCP`
-  uses an exact finite-sample conformal order statistic; `RollingCP` uses the
-  same order statistic on a rolling residual window. It is intentionally not
-  called EnbPI because the fixed-DS3M experiment does not construct the
-  bootstrap/leave-one-out forecast ensemble required by EnbPI.
-* ACI experts use projected working miscoverage levels so every interval stays
-  finite and can be aggregated. Consequently, the original unprojected ACI
-  telescoping bound should not be claimed for these experiments.
-* AgACI aggregates lower and upper ACI bounds independently with the adaptive,
-  second-order pinball-loss BOA update used by `opera::BOA`. Fixed-rate EWA and
-  the shared interval-score variant remain available only as ablations.
-* Switch-localization coverage (Table 4) is a Monte-Carlo estimate; the paper
-  quotes standard errors of ≈2–5 points, so exact digits vary run to run
-  (use `--n-seeds 200` to match the paper's replication count).
+The **Sales** rows of Tables 1–4 come from a proprietary weekly sales series
+provided under a confidentiality agreement. The data, its trained checkpoint
+and its forecast cache are **not part of the submission package and cannot be
+released**, so those rows are not reproducible here and are not meant to be
+re-run. The paper reports only aggregate metrics for this series for the same
+reason.
+
+The released code contains no loader or command-line path for this series. All
+commands above operate only on the five included datasets. Consequently, the
+released Figure 3 gallery contains five panels; the confidential Sales panel
+and the Sales rows in Tables 1–4 cannot be regenerated from this package.
 
 ## Third-party code
 
-`Deep_Switching_State_Space_Model/`, `AdaptiveConformalPredictionsTimeSeries/`,
-and `s4/` are vendored copies of the DS3M, AgACI, and S4 reference
-implementations, each retaining its original `LICENSE`.
+Three upstream projects are vendored, each **reduced to the subset this project
+actually executes**, each retaining its original `LICENSE`, and each with a
+subdirectory `README.md` recording exactly what was kept, what was removed and
+what was modified.
+
+| Directory | Upstream project | Licence | Used for |
+|---|---|---|---|
+| `Deep_Switching_State_Space_Model/` | DS3M reference implementation (Xu, Peng and Chen, *Int. J. Forecasting* 2026; preprint <https://arxiv.org/abs/2106.02329>) | Apache-2.0 | forecasting backbone, latent regime inference, training entry point (`main.py`) |
+| `AdaptiveConformalPredictionsTimeSeries/` | AgACI reference implementation (Zaffran et al., ICML 2022) — <https://github.com/mzaffran/AdaptiveConformalPredictionsTimeSeries> | MIT | `fit_predict_ACPs`, the rolling ACI loop that produces the per-`gamma` interval experts |
+| `s4/` | `state-spaces` (Gu, Goel and Ré, ICLR 2022) — <https://github.com/state-spaces/s4> | Apache-2.0 | the minimal S4D layer used by the Task 1 **S4** baseline |
+
+Additional third-party libraries used as dependencies (not vendored): `ruptures`
+(Truong, Oudre and Vayatis 2020) for the Binseg/PELT change-point baselines,
+plus NumPy, SciPy, pandas, scikit-learn, PyTorch, Matplotlib and
+seaborn — see `requirements.txt`.
+
+Code written for this paper: everything under `experiments/` and `tests/`, plus
+the Python Bernstein Online Aggregation implementation in
+`experiments/utils/acp_utils.py` (the upstream AgACI aggregation step is R code
+calling `opera::BOA`, so it was reimplemented rather than vendored).
+

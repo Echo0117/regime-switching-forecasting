@@ -38,6 +38,10 @@ CUSTOM_CMAP = LinearSegmentedColormap.from_list(
     N=256
 )
 
+
+
+
+
 # Import after path setup
 from experiments.utils.ds3m_utils import load_ds3m_data, load_ds3m_model, forecast
 from experiments.utils.experiments_utils import load_forecast
@@ -53,7 +57,7 @@ except ImportError:
 def run_ruptures_cpd(data, test_len, method='Binseg', model='l2', penalty=None, min_size=5, n_bkps=5):
     """Run ruptures change point detection on full data and return breakpoints."""
     if not RUPTURES_AVAILABLE:
-        return None
+        raise ImportError("ruptures is required; install requirements.txt")
 
     train_data = data[:-test_len]
 
@@ -78,9 +82,7 @@ def run_ruptures_cpd(data, test_len, method='Binseg', model='l2', penalty=None, 
                 penalty = np.log(len(data_norm)) * 0.3
             bkps = algo.predict(pen=penalty)
     except Exception as e:
-        print(f"    Ruptures failed: {e}, using fallback")
-        # Fallback: just use single segment
-        bkps = [len(data_norm)]
+        raise RuntimeError(f"ruptures {method} failed") from e
 
     # Count switches in test period
     test_start = len(data) - test_len
@@ -187,6 +189,7 @@ def plot_ds3m_vs_ruptures_heatmap(dataname, d_argmax, ruptures_results_dict, tes
     """
     import seaborn as sns
 
+    disp = dataname
     has_gt = d_true is not None
     n_ruptures_methods = len(ruptures_results_dict) if ruptures_results_dict else 0
     n_rows = (1 if has_gt else 0) + 1 + n_ruptures_methods  # GT + DS3M + Ruptures methods
@@ -200,7 +203,6 @@ def plot_ds3m_vs_ruptures_heatmap(dataname, d_argmax, ruptures_results_dict, tes
         axes = [axes]
 
     T = len(d_argmax)
-    t = np.arange(T)
 
     # Get number of regimes
     d_dim = len(np.unique(d_argmax))
@@ -227,7 +229,7 @@ def plot_ds3m_vs_ruptures_heatmap(dataname, d_argmax, ruptures_results_dict, tes
             m = metrics["gt"]
             extra = f" (GT: {int(m.get('n_switches', n_switches_gt))})"
 
-        ax_gt.set_title(f'{dataname} | Ground Truth (Switches: {n_switches_gt}){extra}',
+        ax_gt.set_title(f'{disp} | Ground Truth (Switches: {n_switches_gt}){extra}',
                         fontsize=12, fontweight='bold')
         ax_gt.set_yticks([])
         ax_gt.set_ylabel('Truth')
@@ -255,7 +257,7 @@ def plot_ds3m_vs_ruptures_heatmap(dataname, d_argmax, ruptures_results_dict, tes
         m = metrics["ds3m"]
         extra = f" | P={m['precision']:.2f} R={m['recall']:.2f} F1={m['f1']:.2f}"
 
-    ax1.set_title(f'{dataname} | DS3M discrete states (Switches: {n_switches_ds3m}){extra}',
+    ax1.set_title(f'{disp} | DS3M discrete states (Switches: {n_switches_ds3m}){extra}',
                   fontsize=12, fontweight='bold')
     ax1.set_yticks([])
     ax1.set_ylabel('DS3M')
@@ -297,13 +299,13 @@ def plot_ds3m_vs_ruptures_heatmap(dataname, d_argmax, ruptures_results_dict, tes
                     m = metrics[metrics_key]
                     extra = f" | P={m['precision']:.2f} R={m['recall']:.2f} F1={m['f1']:.2f}"
 
-                ax_rup.set_title(f'{dataname} | Ruptures ({method_name}) discrete states (Switches: {n_switches_ruptures}){extra}',
+                ax_rup.set_title(f'{disp} | Ruptures ({method_name}) discrete states (Switches: {n_switches_ruptures}){extra}',
                           fontsize=12, fontweight='bold')
             else:
                 # No ruptures result
                 ax_rup.text(0.5, 0.5, f'Ruptures {method_name} not available', ha='center', va='center',
                         transform=ax_rup.transAxes, fontsize=12)
-                ax_rup.set_title(f'{dataname} | Ruptures ({method_name}) discrete states',
+                ax_rup.set_title(f'{disp} | Ruptures ({method_name}) discrete states',
                           fontsize=12, fontweight='bold')
 
             ax_rup.set_yticks([])
@@ -338,7 +340,7 @@ def run_task2_for_dataset(dataname, args):
 
     if cached is None:
         print(f"  No cached DS3M forecast found for {dataname}")
-        print(f"  Attempting to load and run DS3M...")
+        print("  Attempting to load and run DS3M...")
 
         # Create args for ds3m
         class DS3MArgs:
@@ -382,7 +384,7 @@ def run_task2_for_dataset(dataname, args):
             print(f"  Failed to run DS3M: {e}")
             return None
     else:
-        print(f"  Loaded cached DS3M forecast")
+        print("  Loaded cached DS3M forecast")
 
         # Get d_dim safely
         d_dim_val = cached.get('d_dim', None)
@@ -400,7 +402,7 @@ def run_task2_for_dataset(dataname, args):
             predict_dim = int(np.asarray(predict_dim).reshape(-1)[0])
         except (TypeError, ValueError, IndexError):
             predict_dim = 1
-        target_dim = 0 if dataname == "Pernod" else max(0, predict_dim - 1)
+        target_dim = max(0, predict_dim - 1)
 
         ds3m_result = {
             'y_true': cached['y_true'],
@@ -443,7 +445,7 @@ def run_task2_for_dataset(dataname, args):
             print(f"    Using full series: {len(full_series_1d)} points (test_len={test_len})")
         else:
             # Fallback: use y_true if full data not available
-            print(f"    Warning: Full series not in cache, using y_true (may cause normalization issues)")
+            print("    Warning: Full series not in cache, using y_true (may cause normalization issues)")
             if y_true.ndim > 1:
                 td = min(target_dim, y_true.shape[1] - 1)
                 full_series_1d = y_true[:, td]
@@ -488,7 +490,7 @@ def run_task2_for_dataset(dataname, args):
     if dataname.startswith("Toy"):
         # Try multiple Toy variants - cached forecast may be from different variant
         toy_variants = [
-            "Toy_og",  # Original Toy dataset (24 switches in test)
+            "Toy",  # Original Toy dataset (24 switches in test)
             "Toy_exp1",  # Toy exp1 (1 switch in test)
             "Toy_exp2_V1_0.5_V2_2.0",  # Toy exp2
         ]
@@ -508,41 +510,24 @@ def run_task2_for_dataset(dataname, args):
                               f"{test_switches} switches in test")
                         break
 
-    # Determine evaluation window: full series or test-only
-    eval_full_series = getattr(args, "eval_full_series", False)
-
+    # Detection is scored on the test window, which is where the forecast cache
+    # provides DS3M's regime posterior.
     if d_true is not None:
-        if eval_full_series:
-            # Evaluate on FULL series (train + test) for better statistics
-            # Use cached d_argmax for full series if available
-            if cached and 'states' in cached and cached['states'] is not None:
-                # states contains full inference results
-                # For now, use test-only but mark this as TODO
-                print("  Warning: --eval-full-series requested but full DS3M states not in cache.")
-                print("           Falling back to test-only evaluation.")
-                eval_full_series = False
+        d_true_test = np.asarray(d_true)[-T_test:]
+        true_switches = _switches_from_labels(d_true_test)
+        ds3m_switches = _switches_from_labels(d_argmax_test)
 
-        if eval_full_series:
-            # TODO: Implement full-series evaluation
-            # Would need full DS3M d_argmax (not just test)
-            pass
-        else:
-            # Test-only evaluation (current behavior)
-            d_true_test = np.asarray(d_true)[-T_test:]
-            true_switches = _switches_from_labels(d_true_test)
-            ds3m_switches = _switches_from_labels(d_argmax_test)
+        metrics = {
+            "gt": {"n_switches": float(len(true_switches))}
+        }
 
-            metrics = {
-                "gt": {"n_switches": float(len(true_switches))}
-            }
-
-            # DS3M metrics
-            metrics["ds3m"] = cpd_precision_recall_f1(
-                true_switches, ds3m_switches, tol=getattr(args, "cpt_tol", 5)
-            )
-            print(f"  DS3M metrics (test-only, n={len(true_switches)}): "
-                  f"P={metrics['ds3m']['precision']:.3f}, R={metrics['ds3m']['recall']:.3f}, "
-                  f"F1={metrics['ds3m']['f1']:.3f}")
+        # DS3M metrics
+        metrics["ds3m"] = cpd_precision_recall_f1(
+            true_switches, ds3m_switches, tol=getattr(args, "cpt_tol", 5)
+        )
+        print(f"  DS3M metrics (test-only, n={len(true_switches)}): "
+              f"P={metrics['ds3m']['precision']:.3f}, R={metrics['ds3m']['recall']:.3f}, "
+              f"F1={metrics['ds3m']['f1']:.3f}")
 
     # Ruptures metrics (convert absolute breakpoints to test-relative indices)
     # Process each ruptures method
@@ -663,17 +648,14 @@ def create_summary_table(results):
 def main():
     parser = argparse.ArgumentParser(description="Task 2: CPD Comparison")
     parser.add_argument("--datasets", nargs="+",
-                        default=["Toy_og", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
-                        help="Datasets to process (Pernod requires proprietary data; pass it explicitly if available)")
+                        default=["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
+                        help="Released datasets to process")
     parser.add_argument("--ruptures-penalty", type=float, default=None,
                         help="Ruptures penalty (auto if None)")
     parser.add_argument("--ruptures-min-size", type=int, default=5,
                         help="Ruptures min segment size")
     parser.add_argument("--cpt-tol", type=int, default=5,
                         help="Toy CPD: match tolerance in time steps for precision/recall (default: ±5)")
-    parser.add_argument("--eval-full-series", action="store_true",
-                        help="For Toy: evaluate on full series (train+test) instead of test-only. "
-                             "Uses all available ground-truth switches instead of the test-tail subset.")
     args = parser.parse_args()
 
     print("="*70)
@@ -684,15 +666,22 @@ def main():
     print("="*70)
 
     results = []
+    failed = []
     for dataname in args.datasets:
         try:
             result = run_task2_for_dataset(dataname, args)
             if result:
                 results.append(result)
+            else:
+                failed.append(dataname)
         except Exception as e:
             print(f"  Error: {e}")
             import traceback
             traceback.print_exc()
+            failed.append(dataname)
+
+    if failed:
+        raise RuntimeError(f"change-point comparison failed for: {', '.join(failed)}")
 
     if results:
         create_summary_table(results)

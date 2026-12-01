@@ -1,13 +1,10 @@
 import copy
 from sklearn.metrics import f1_score
-from sklearn.metrics import recall_score
-from sklearn.metrics import precision_score
 from sklearn.metrics import accuracy_score
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 import pandas as pd
-import torch
 import os
 import re
 
@@ -87,7 +84,6 @@ def evaluation(predict, original):
     ape[ape == -np.inf] = np.nan
     ape[ape == np.inf] = np.nan
 
-    mae = np.nanmean(ae)
     rmse = np.sqrt(np.nanmean(se))
     mape = np.nanmean(ape)
 
@@ -109,16 +105,16 @@ def PosteriorPlot(i, all_d_t_sampled, all_z_t_sampled, all_d_posterior, all_z_po
     ax1.plot(np.arange((timestep)*predict_dim)/predict_dim+1+1/predict_dim/2, plot_data[i, :],
              color='#1f77b4', label="y")
 
-    ax2 = ax1.twinx()
-    ax2 = sns.heatmap(all_d_t_sampled[i, :, :].reshape(1, -1), linewidth=0.5,
-                      cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
+    ax1.twinx()
+    sns.heatmap(all_d_t_sampled[i, :, :].reshape(1, -1), linewidth=0.5,
+                cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax1.legend()
 
     ax3.plot(np.arange(len(all_z_t_sampled[i, :, :]))+1/2, all_z_t_sampled[i, :, :],
              alpha=1, color='#ff7f0e', label="Posterior sampled z")
-    ax4 = ax3.twinx()
-    ax4 = sns.heatmap(all_d_t_sampled[i, :, :].reshape(1, -1), linewidth=0.5, cbar=colorbar,
-                      alpha=0.2, cmap=colormap, vmin=0, vmax=1)
+    ax3.twinx()
+    sns.heatmap(all_d_t_sampled[i, :, :].reshape(1, -1), linewidth=0.5, cbar=colorbar,
+                alpha=0.2, cmap=colormap, vmin=0, vmax=1)
 
     plt.suptitle("Posterior samples")
     plt.show()
@@ -128,16 +124,16 @@ def PosteriorPlot(i, all_d_t_sampled, all_z_t_sampled, all_d_posterior, all_z_po
 
     ax1.plot(np.arange((timestep)*predict_dim)/predict_dim+1+1/predict_dim/2, plot_data[i, :],
              color='#1f77b4', label="y")
-    ax2 = ax1.twinx()
-    ax2 = sns.heatmap(all_d_posterior[i, :, 1].reshape(1, -1), linewidth=0.5, cbar=colorbar,
-                      alpha=0.2, cmap=colormap, vmin=0, vmax=1)
+    ax1.twinx()
+    sns.heatmap(all_d_posterior[i, :, 1].reshape(1, -1), linewidth=0.5, cbar=colorbar,
+                alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax1.legend()
 
     ax3.plot(np.arange(len(all_z_posterior_mean[i, :, :]))+1/2, all_z_posterior_mean[i, :, :],
              alpha=1, color='#ff7f0e', label="Posterior mean of z")
-    ax4 = ax3.twinx()
-    ax4 = sns.heatmap(all_d_posterior[i, :, 1].reshape(1, -1), linewidth=0.5, cbar=colorbar,
-                      alpha=0.2, cmap=colormap, vmin=0, vmax=1)
+    ax3.twinx()
+    sns.heatmap(all_d_posterior[i, :, 1].reshape(1, -1), linewidth=0.5, cbar=colorbar,
+                alpha=0.2, cmap=colormap, vmin=0, vmax=1)
 
     plt.suptitle("Posterior mean")
     plt.show()
@@ -152,9 +148,9 @@ def OriginalDataPlot(i, z_original, d_original, y_original2, colormap, timestep,
             2, y_original2[i:(i+timestep)], label="y", color="#1f77b4")
     ax.plot(np.arange(len(z_original[i:(i+timestep+1)]))+1/2,
             z_original[i:(i+timestep+1)], label="z", color='#ff7f0e')
-    ax2 = ax.twinx()
-    ax2 = sns.heatmap(d_original[i:(i+timestep+1)].reshape(1, -1),
-                      linewidth=0.5, cbar=False, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
+    ax.twinx()
+    sns.heatmap(d_original[i:(i+timestep+1)].reshape(1, -1),
+                linewidth=0.5, cbar=False, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax.legend()
     plt.suptitle("Original Data")
 
@@ -164,9 +160,6 @@ def PredictionPriorPlot(i, all_testForecast, all_testForecast_std, all_d_prior_s
     y_original = testY[:, i, :]
     y_predict = all_testForecast[i]
     y_std = all_testForecast_std[i]
-
-    d_t_sampled = all_d_prior_sampled[i, :]
-    z_t_sampled = all_z_prior_sampled[i, :]
 
     fig, (ax1, ax3) = plt.subplots(2, 1, figsize=(20, 6))
 
@@ -180,16 +173,16 @@ def PredictionPriorPlot(i, all_testForecast, all_testForecast_std, all_d_prior_s
              1+1/predict_dim/2, (y_predict+y_std).reshape(-1, 1), color='grey', alpha=0.5)
     ax1.fill_between(np.arange((timestep-1)*predict_dim, timestep*predict_dim)/predict_dim+1+1/predict_dim /
                      2, (y_predict-y_std).reshape(-1), (y_predict+y_std).reshape(-1), color='grey', alpha=0.1)
-    ax2 = ax1.twinx()
-    ax2 = sns.heatmap(all_d_prior_sampled[i, :].reshape(
+    ax1.twinx()
+    sns.heatmap(all_d_prior_sampled[i, :].reshape(
         1, -1), linewidth=0.5, cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax1.set_title(
         "Original Time Series and Prediction with Confidence Interval")
 
     ax3.plot(np.arange(len(all_z_prior_sampled[i, :]))+1/2, all_z_prior_sampled[i,
              :], alpha=1, label="Latent Factor z Samples", color='#ff7f0e')
-    ax4 = ax3.twinx()
-    ax4 = sns.heatmap(all_d_prior_sampled[i, :].reshape(
+    ax3.twinx()
+    sns.heatmap(all_d_prior_sampled[i, :].reshape(
         1, -1), linewidth=0.5, cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax3.legend()
 
@@ -212,14 +205,14 @@ def PredictionPriorPlot(i, all_testForecast, all_testForecast_std, all_d_prior_s
                      2, (y_predict-y_std).reshape(-1), (y_predict+y_std).reshape(-1), color='grey', alpha=0.1)
     ax1.set_title(
         "Original Time Series and Prediction with Confidence Interval")
-    ax2 = ax1.twinx()
-    ax2 = sns.heatmap(all_d_prior_sampled[i, :].reshape(
+    ax1.twinx()
+    sns.heatmap(all_d_prior_sampled[i, :].reshape(
         1, -1), linewidth=0.5, cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
 
     ax3.plot(np.arange(len(all_z_prior_mean[i, :]))+1/2, all_z_prior_mean[i,
              :], alpha=1, label="Latent Factor z Prior mean", color='#ff7f0e')
-    ax4 = ax3.twinx()
-    ax4 = sns.heatmap(all_d_prior[i, :].reshape(
+    ax3.twinx()
+    sns.heatmap(all_d_prior[i, :].reshape(
         1, -1), linewidth=0.5, cbar=colorbar, alpha=0.2, cmap=colormap, vmin=0, vmax=1)
     ax3.legend()
 

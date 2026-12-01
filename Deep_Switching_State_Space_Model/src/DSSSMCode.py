@@ -167,9 +167,6 @@ class DSSSM(nn.Module):
 
         for t in range(x.size(0)):
 
-            # d prior
-            d_prior = torch.mm(all_d_t_sampled[t], Transition)  # 1*d_dim
-
             # d posterior
             d_posterior_list = []
             d_posterior = 0

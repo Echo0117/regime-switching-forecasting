@@ -14,16 +14,14 @@ labels:
   Tier 3 (real, unlabeled):      cached DS3M forecasts; label-free metrics only
                                  (set size, consistency with DS3M switches).
 
-Reuses the calibrated full-MCP implementation from changepoint_conformal_demos.py.
+Reuses the calibrated full-MCP implementation from mcp_localization.py.
 Outputs (CSV + figure) go to output/localization/.
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
 import math
-import os
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +32,8 @@ from scipy.special import gammaln
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 
-import changepoint_conformal_demos as cp
+import mcp_localization as cp
 import calibrated_localization as clz
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -282,9 +279,7 @@ def _dataset_signal_and_switches(name: str, signal: str = "residual"):
     signal="residual": |forecast residual| burst signal (exchangeable within regime).
     signal="raw":      raw observed series (regime shift visible but autocorrelated).
     """
-    # Paper "Toy" is the ground-truth-labelled synthetic series cached as "Toy_og".
-    cache_name = "Toy_og" if name == "Toy" else name
-    d = np.load(CACHE_DIR / f"{cache_name}_ds3m_forecast_v3.npz", allow_pickle=True)
+    d = np.load(CACHE_DIR / f"{name}_ds3m_forecast_v3.npz", allow_pickle=True)
     y_true = np.asarray(d["y_true"], dtype=float)  # (T, H)
     y_pred = np.asarray(d["y_pred_mean"], dtype=float)
     col = 0
@@ -393,6 +388,11 @@ def main() -> None:
     parser.add_argument("--alpha", type=float, default=0.10)
     parser.add_argument("--n-seeds", type=int, default=200)
     parser.add_argument("--quick", action="store_true", help="fewer seeds for a smoke test")
+    parser.add_argument(
+        "--tier2-bases", nargs="+", default=["Unemployment", "Sleep"],
+        help="released datasets whose DS3M residuals receive the injected shift in tier 2; "
+             "a dataset without a cached forecast is skipped with a message.",
+    )
     args = parser.parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tiers = set(args.tiers.split(","))
@@ -408,7 +408,7 @@ def main() -> None:
 
     if "2" in tiers:
         print("\n== Tier 2: semi-synthetic injected shifts on real series ==")
-        df2 = run_tier2(n_seeds=min(n_seeds, 100), alpha=args.alpha)
+        df2 = run_tier2(bases=tuple(args.tier2_bases), n_seeds=min(n_seeds, 100), alpha=args.alpha)
         if not df2.empty:
             df2.to_csv(OUT_DIR / "tier2_runs.csv", index=False)
             s2 = summarize_labeled(df2, "data_type")

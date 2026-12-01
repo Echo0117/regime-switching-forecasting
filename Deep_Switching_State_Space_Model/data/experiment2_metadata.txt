@@ -1,8 +1,8 @@
 Experiment 2: AR(1) Time Series with Controlled Variance - Metadata
 ================================================================================
 
-Following Marianne's requirement:
-'one switch. Before a time series with homogeneous variance v_1, after v_2.'
+Design: a single switch, with homogeneous variance V1 before the switch and
+homogeneous variance V2 after it, on top of an AR(1) mean shift.
 
 Total test sets generated: 16
 Training set: First 1500 points (from original Toy)

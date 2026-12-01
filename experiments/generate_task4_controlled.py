@@ -12,27 +12,20 @@ Experiment 1 – Heaviside mean shift
     change.
 
 Experiment 2 – AR(1) variance shift
-    AR(1) series with mean shift (mu1=-20 -> mu2=2) at t=250 and a sweep over
-    V1, V2 in {0.5, 2, 10, 20}, producing 16 (V1,V2) combinations.
-    Three findings:
-      1. Pure mean shift  (V1=V2): adaptation helps but is not critical.
-      2. Low->high variance (V1<<V2): hardest case; fast-gamma experts upweighted.
-      3. High->low variance (V1>>V2): slow-gamma experts enable smooth contraction.
+    Two representative settings: (V1,V2)=(1.0,0.5) and (3.0,3.0).
 
-Output: overleaf_upload/figures/task4_controlled/
+Output: output/task4_variance/
 """
 
 import os
 import sys
 import numpy as np
-import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 from pathlib import Path
 import argparse
-import traceback
 
 # ---------------------------------------------------------------------------
 # Path setup
@@ -42,7 +35,7 @@ PROJ_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
-OUTPUT_DIR = Path("output/task4_controlled")
+OUTPUT_DIR = Path("output/task4_variance")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -54,7 +47,6 @@ from experiments.utils.ds3m_utils import (
 from experiments.utils.acp_utils import (
     aci_intervals, agaci_intervals, run_other_cp_methods,
 )
-from experiments.utils.experiments_utils import normalize_interval_lengths
 
 # Soft red-blue colormap (consistent with Task 2)
 CUSTOM_CMAP = LinearSegmentedColormap.from_list(
@@ -73,16 +65,6 @@ METHOD_COLORS = {
     'AgACI':    '#e74c3c',
 }
 
-METHOD_MARKERS = {
-    'Naive':    'o',
-    'Gaussian': 's',
-    'CP':       '^',
-    'EnbPI':    'v',
-    'ACI':      'D',
-    'AgACI':    '*',
-}
-
-
 # ===================================================================
 # Helper: build DS3M args object
 # ===================================================================
@@ -96,9 +78,6 @@ class DS3MArgs:
         self.alpha = args.alpha
         self.tab_gamma = args.tab_gamma
         self.aci_gamma = args.aci_gamma
-        self.agaci_eta = args.agaci_eta
-        self.agaci_lr_schedule = args.agaci_lr_schedule
-        self.agaci_width_penalty = args.agaci_width_penalty
 
 
 # ===================================================================
@@ -110,8 +89,7 @@ def run_uq_pipeline(dataname, args):
 
     Returns
     -------
-    results : dict   with keys  y_true, d_argmax_test, intervals_dict,
-                     metrics_dict, agaci_results, test_len
+    results : dict with the series, regimes, and intervals needed for plotting
     None on failure.
     """
     ds3m_args = DS3MArgs(dataname, args)
@@ -125,7 +103,7 @@ def run_uq_pipeline(dataname, args):
             ds["d_dim"], ds["n_layers"], ds["learning_rate"],
             ds["device"], bidirection=ds.get("bidirection", False),
         )
-        res, y_pred, y_true, size, d_argmax_test, uq, lq, _ = forecast(
+        forecast_result = forecast(
             model, ds["testX"], ds["testY"],
             ds["moments"], ds["d_dim"], ds["means"], ds["trend"],
             ds["test_len"], ds["freq"], ds["RawDataOriginal"],
@@ -133,6 +111,7 @@ def run_uq_pipeline(dataname, args):
             remove_residual=ds["remove_residual"],
             dataname=ds.get("dataname"),
         )
+        res, y_pred, y_true, _, d_argmax_test, uq, lq, _ = forecast_result
         print(f"  DS3M RMSE: {res['rmse']:.2f}")
     except Exception as e:
         print(f"  Failed to load DS3M for {dataname}: {e}")
@@ -170,17 +149,23 @@ def run_uq_pipeline(dataname, args):
         y_full = y_full.reshape(-1, 1)
     N = len(y_full)
     X_dummy = np.zeros((N, 1), dtype=float)
+    shared_forecast = {
+        "ds": ds,
+        "model": model,
+        "forecast_result": forecast_result,
+    }
 
     # ---- ACI ----
     print("  Running ACI...")
-    y_lowers_aci, y_uppers_aci, tab_alpha_t_aci, gammas_aci = aci_intervals(
-        X_dummy, y_full, args=ds3m_args,
+    y_lowers_aci, y_uppers_aci, _, gammas_aci = aci_intervals(
+        X_dummy, y_full, params_basemodel=shared_forecast, args=ds3m_args,
     )
 
     # ---- AgACI ----
     print("  Running AgACI...")
     agaci_results = agaci_intervals(
-        X_dummy, y_full, basemodel="ds3m", args=ds3m_args,
+        X_dummy, y_full, basemodel="ds3m",
+        params_basemodel=shared_forecast, args=ds3m_args,
     )
     agaci_lower = agaci_results['lower']
     agaci_upper = agaci_results['upper']
@@ -194,16 +179,14 @@ def run_uq_pipeline(dataname, args):
             X_dummy, y_full,
             methods=['Gaussian', 'CP', 'EnbPI'],
             basemodel="ds3m",
-            params_basemodel=None,
+            params_basemodel=shared_forecast,
             args=ds3m_args,
         )
     except Exception as e:
-        print(f"  Warning: other CP methods failed: {e}")
-        other_cp = {}
+        raise RuntimeError("one or more comparison UQ methods failed") from e
 
     # ---- align to test period ----
     T0 = args.aci_train_size
-    test_size_eff = len(agaci_lower)
 
     def _pad(arr):
         out = np.full(test_len, np.nan)
@@ -231,25 +214,11 @@ def run_uq_pipeline(dataname, args):
     for name, (lo, hi) in other_cp.items():
         intervals_dict[name] = (_pad(lo), _pad(hi))
 
-    # ---- compute per-method metrics ----
-    metrics_dict = {}
-    for name, (lo, hi) in intervals_dict.items():
-        valid = ~np.isnan(lo) & ~np.isnan(hi)
-        if not np.any(valid):
-            continue
-        yt = y_true_1d[valid]
-        coverage = float(np.mean((yt >= lo[valid]) & (yt <= hi[valid])))
-        med_len  = float(np.median(hi[valid] - lo[valid]))
-        metrics_dict[name] = (coverage, med_len)
-
     return dict(
         y_true=y_true_1d,
         y_pred=y_pred_1d,
         d_argmax_test=d_argmax_test,
         intervals_dict=intervals_dict,
-        metrics_dict=metrics_dict,
-        agaci_results=agaci_results,
-        test_len=test_len,
         d_dim=ds["d_dim"],
     )
 
@@ -257,57 +226,6 @@ def run_uq_pipeline(dataname, args):
 # ===================================================================
 # Plotting helpers
 # ===================================================================
-
-def plot_prediction(y_true, y_pred, d_argmax, d_dim, true_switch_idx,
-                    title, save_path):
-    """DS3M prediction + regime heatmap for a single synthetic dataset."""
-    import seaborn as sns
-
-    fig, axes = plt.subplots(
-        2, 1, figsize=(14, 5),
-        gridspec_kw={'height_ratios': [3, 1], 'hspace': 0.25},
-        sharex=True,
-    )
-
-    T = len(y_true)
-    t = np.arange(T)
-
-    # -- top: prediction vs truth --
-    ax = axes[0]
-    ax.plot(t, y_true, color='black', lw=1.0, label='True')
-    ax.plot(t, y_pred, color='tab:blue', lw=1.0, alpha=0.8, label='DS3M')
-    if true_switch_idx is not None:
-        ax.axvline(true_switch_idx, color='red', ls='--', lw=1.5, alpha=0.7,
-                   label=f'True switch (t={true_switch_idx})')
-    ax.set_ylabel('Value', fontsize=11)
-    ax.set_title(title, fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    # -- bottom: regime heatmap --
-    ax2 = axes[1]
-    arr = d_argmax.astype(float)
-    if d_dim == 2:
-        arr = 1 - arr
-    else:
-        arr = (d_dim - 1 - arr) / max(d_dim - 1, 1)
-    sns.heatmap(arr.reshape(1, -1), ax=ax2, cbar=False,
-                cmap=CUSTOM_CMAP, vmin=0, vmax=1, linewidth=0)
-    n_sw = int(np.sum(np.diff(d_argmax) != 0))
-    ax2.set_title(f'DS3M regime states (detected switches: {n_sw})',
-                  fontsize=11)
-    ax2.set_yticks([])
-    ax2.set_xlabel('time')
-    tick_iv = max(T // 10, 1)
-    ticks = np.arange(0, T, tick_iv)
-    ax2.set_xticks(ticks)
-    ax2.set_xticklabels(ticks, fontsize=9)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
 
 def plot_uq_comparison(intervals_dict, y_true, y_pred, d_argmax, d_dim,
                        true_switch_idx, title, save_path):
@@ -386,33 +304,6 @@ def plot_uq_comparison(intervals_dict, y_true, y_pred, d_argmax, d_dim,
     print(f"  Saved: {save_path}")
 
 
-def plot_tradeoff(metrics_dict, title, save_path):
-    """Coverage vs interval-length scatter (Pareto frontier)."""
-    fig, ax = plt.subplots(figsize=(8, 6))
-    for mname, (cov, med_len) in metrics_dict.items():
-        ax.scatter(
-            med_len, cov,
-            c=METHOD_COLORS.get(mname, 'gray'),
-            marker=METHOD_MARKERS.get(mname, 'o'),
-            s=170 if mname == 'AgACI' else 100,
-            label=f'{mname} ({cov:.1%}, {med_len:.1f})',
-            edgecolors='black' if mname == 'AgACI' else 'none',
-            linewidths=2 if mname == 'AgACI' else 0,
-            zorder=10 if mname == 'AgACI' else 5,
-        )
-    ax.axhline(0.9, color='red', ls='--', alpha=0.5, label='90% target')
-    ax.set_xlabel('Median Interval Length', fontsize=12)
-    ax.set_ylabel('Coverage', fontsize=12)
-    ax.set_title(title, fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-    ax.set_ylim(0, 1.05)
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
 # ===================================================================
 # Experiment 1: Heaviside mean shift
 # ===================================================================
@@ -427,7 +318,8 @@ def run_experiment1(args):
     print("=" * 70)
 
     dataname = "Toy_exp1"
-    true_switch_idx = 250  # known switch at t=250 within test set
+    # Toy_exp1 changes at index 166 within the plotted 500-point test window.
+    true_switch_idx = 166
 
     result = run_uq_pipeline(dataname, args)
     if result is None:
@@ -436,16 +328,6 @@ def run_experiment1(args):
 
     prefix = "exp1_heaviside"
 
-    # 1. DS3M prediction + regime heatmap
-    plot_prediction(
-        result['y_true'], result['y_pred'],
-        result['d_argmax_test'], result['d_dim'],
-        true_switch_idx,
-        title='Exp 1 – Heaviside: DS3M Prediction & Regime Detection',
-        save_path=OUTPUT_DIR / f"{prefix}_prediction.png",
-    )
-
-    # 2. UQ interval comparison (all methods + regime heatmap)
     plot_uq_comparison(
         result['intervals_dict'], result['y_true'], result['y_pred'],
         result['d_argmax_test'], result['d_dim'],
@@ -454,14 +336,7 @@ def run_experiment1(args):
         save_path=OUTPUT_DIR / f"{prefix}_uq_comparison.png",
     )
 
-    # 3. Trade-off scatter
-    plot_tradeoff(
-        result['metrics_dict'],
-        title='Exp 1 – Heaviside: Coverage vs Length Trade-off',
-        save_path=OUTPUT_DIR / f"{prefix}_tradeoff.png",
-    )
-
-    return result['metrics_dict']
+    return result
 
 
 # ===================================================================
@@ -476,133 +351,39 @@ def _exp2_dataset_name(v1, v2):
 def run_experiment2(args):
     """
     Experiment 2: AR(1) with mean + variance shift.
-    Sweep over V1, V2 in variance_levels.
+    Generate the two representative UQ comparison figures used in the paper.
     """
     print("\n" + "=" * 70)
     print("Experiment 2: AR(1) Variance Shift")
     print("=" * 70)
 
-    variance_levels = args.variance_levels
+    variance_settings = [(1.0, 0.5), (3.0, 3.0)]
     true_switch_idx = 250
 
-    all_rows = []       # for summary CSV
+    for v1, v2 in variance_settings:
+        dataname = _exp2_dataset_name(v1, v2)
+        label = f"V1={v1}, V2={v2}"
+        print(f"\n--- {label} ({dataname}) ---")
 
-    for v1 in variance_levels:
-        for v2 in variance_levels:
-            dataname = _exp2_dataset_name(v1, v2)
-            label = f"V1={v1}, V2={v2}"
-            print(f"\n--- {label} ({dataname}) ---")
+        data_dir = Path(f"Deep_Switching_State_Space_Model/data/{dataname}")
+        ckpt_dir = Path(f"Deep_Switching_State_Space_Model/results/checkpoints/{dataname}")
+        if not data_dir.exists():
+            raise FileNotFoundError(f"data directory missing: {data_dir}")
+        if not ckpt_dir.exists():
+            raise FileNotFoundError(f"checkpoint directory missing: {ckpt_dir}")
 
-            # Check that both data and checkpoint exist
-            data_dir = Path(f"Deep_Switching_State_Space_Model/data/{dataname}")
-            ckpt_dir = Path(f"Deep_Switching_State_Space_Model/results/checkpoints/{dataname}")
-            if not data_dir.exists():
-                print(f"  Data directory missing: {data_dir} – skipping")
-                continue
-            if not ckpt_dir.exists():
-                print(f"  Checkpoint missing: {ckpt_dir} – skipping")
-                continue
+        result = run_uq_pipeline(dataname, args)
+        if result is None:
+            raise RuntimeError(f"controlled UQ pipeline failed for {dataname}")
 
-            try:
-                result = run_uq_pipeline(dataname, args)
-            except Exception as e:
-                print(f"  Pipeline failed: {e}")
-                traceback.print_exc()
-                continue
-
-            if result is None:
-                continue
-
-            prefix = f"exp2_V1_{v1}_V2_{v2}"
-
-            # --- per-combination figures ---
-
-            # prediction + regime
-            plot_prediction(
-                result['y_true'], result['y_pred'],
-                result['d_argmax_test'], result['d_dim'],
-                true_switch_idx,
-                title=f'Exp 2 – AR(1) [{label}]: DS3M Prediction',
-                save_path=OUTPUT_DIR / f"{prefix}_prediction.png",
-            )
-
-            # UQ comparison (all methods + regime heatmap)
-            plot_uq_comparison(
-                result['intervals_dict'], result['y_true'], result['y_pred'],
-                result['d_argmax_test'], result['d_dim'],
-                true_switch_idx,
-                title=f'Exp 2 – AR(1) [{label}]: UQ Comparison',
-                save_path=OUTPUT_DIR / f"{prefix}_uq_comparison.png",
-            )
-
-            # collect summary row
-            row = {'V1': v1, 'V2': v2, 'dataset': dataname}
-            for mname, (cov, med_len) in result['metrics_dict'].items():
-                row[f'{mname}_cov'] = cov
-                row[f'{mname}_len'] = med_len
-            # classify regime type
-            if v1 == v2:
-                row['shift_type'] = 'pure_mean'
-            elif v1 < v2:
-                row['shift_type'] = 'low_to_high'
-            else:
-                row['shift_type'] = 'high_to_low'
-            all_rows.append(row)
-
-    # --- summary CSV ---
-    if all_rows:
-        df = pd.DataFrame(all_rows)
-        csv_path = OUTPUT_DIR / "exp2_summary.csv"
-        df.to_csv(csv_path, index=False)
-        print(f"\n  Summary CSV: {csv_path}")
-
-        print("\n" + "=" * 80)
-        print("Experiment 2: Summary")
-        print("=" * 80)
-        print(df.to_string(index=False))
-
-    return all_rows
-
-
-# ===================================================================
-# Summary table (both experiments combined)
-# ===================================================================
-
-def create_summary_table(exp1_metrics, exp2_rows):
-    """Print and save a combined summary."""
-    rows = []
-
-    # Experiment 1
-    if exp1_metrics:
-        row = {'experiment': 'Exp1_Heaviside', 'V1': '-', 'V2': '-',
-               'shift_type': 'pure_mean'}
-        for m, (c, l) in exp1_metrics.items():
-            row[f'{m}_cov'] = f"{c:.1%}"
-            row[f'{m}_len'] = f"{l:.1f}"
-        rows.append(row)
-
-    # Experiment 2
-    if exp2_rows:
-        for r in exp2_rows:
-            row = {'experiment': 'Exp2_AR', 'V1': r['V1'], 'V2': r['V2'],
-                   'shift_type': r['shift_type']}
-            for k, v in r.items():
-                if k.endswith('_cov'):
-                    row[k] = f"{v:.1%}"
-                elif k.endswith('_len'):
-                    row[k] = f"{v:.1f}"
-            rows.append(row)
-
-    if rows:
-        df = pd.DataFrame(rows)
-        csv_path = OUTPUT_DIR / "task4_summary.csv"
-        df.to_csv(csv_path, index=False)
-
-        print("\n" + "=" * 80)
-        print("Task 4: Combined Summary")
-        print("=" * 80)
-        print(df.to_string(index=False))
-        print(f"\nSaved: {csv_path}")
+        prefix = f"exp2_V1_{v1}_V2_{v2}"
+        plot_uq_comparison(
+            result['intervals_dict'], result['y_true'], result['y_pred'],
+            result['d_argmax_test'], result['d_dim'],
+            true_switch_idx,
+            title=f'Exp 2 – AR(1) [{label}]: UQ Comparison',
+            save_path=OUTPUT_DIR / f"{prefix}_uq_comparison.png",
+        )
 
 
 # ===================================================================
@@ -619,11 +400,6 @@ def main():
                         choices=["1", "2"],
                         help="Which experiments to run (default: both)")
 
-    # exp2 variance grid
-    parser.add_argument("--variance-levels", type=float, nargs="*",
-                        default=[0.5, 1.0, 2.0, 3.0],
-                        help="Variance levels for Exp 2 grid (4x4 = 16 combos; bundled checkpoints)")
-
     # UQ parameters (same defaults as Task 3)
     parser.add_argument("--aci-train-size", type=int, default=30)
     parser.add_argument("--alpha", type=float, default=0.1)
@@ -631,10 +407,6 @@ def main():
                         default=[0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5])
     parser.add_argument("--aci-gamma", type=float, default=0.01,
                         help="Fixed gamma for single-ACI (default: 0.01, Gibbs & Candes 2021)")
-    parser.add_argument("--agaci-eta", type=float, default=0.1)
-    parser.add_argument("--agaci-lr-schedule", type=str, default="adaptive")
-    parser.add_argument("--agaci-width-penalty", type=float, default=0.1,
-                        help="Width penalty in IS loss (encourages narrower intervals)")
     parser.add_argument("--seed", type=int, default=42)
 
 
@@ -644,21 +416,17 @@ def main():
     print("Task 4: Controlled Synthetic Studies")
     print("=" * 70)
     print(f"Experiments: {args.exp}")
-    print(f"Variance levels (Exp 2): {args.variance_levels}")
+    print("Variance settings (Exp 2): [(1.0, 0.5), (3.0, 3.0)]")
     print(f"Target coverage: {1 - args.alpha:.0%}")
     print(f"Output: {OUTPUT_DIR}")
     print("=" * 70)
 
-    exp1_metrics = None
-    exp2_rows = None
-
     if "1" in args.exp:
-        exp1_metrics = run_experiment1(args)
+        if run_experiment1(args) is None:
+            raise RuntimeError("controlled experiment 1 failed")
 
     if "2" in args.exp:
-        exp2_rows = run_experiment2(args)
-
-    create_summary_table(exp1_metrics, exp2_rows)
+        run_experiment2(args)
 
     print(f"\n{'=' * 70}")
     print(f"Done! All figures saved to: {OUTPUT_DIR}")

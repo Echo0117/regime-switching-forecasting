@@ -26,7 +26,7 @@ matplotlib.use("Agg")
 from experiments.utils.ds3m_utils import load_ds3m_data, load_ds3m_model, forecast
 from experiments.utils.experiments_utils import save_forecast
 
-ALL_DATASETS = ["Toy_og", "Sleep", "Unemployment", "Electricity", "Hangzhou"]
+ALL_DATASETS = ["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"]
 
 
 def rebuild_one(dataname: str, seed: int = 42):
@@ -94,7 +94,7 @@ def rebuild_one(dataname: str, seed: int = 42):
             z_true=ds.get("z_true"),
         )
         save_forecast(res_dict, dataname)
-        print(f"  Done.")
+        print("  Done.")
         return True
 
     except Exception as e:

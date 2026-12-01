@@ -33,21 +33,14 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 # Import after path setup
 from experiments.utils.ds3m_utils import load_ds3m_data, load_ds3m_model, forecast
 from experiments.utils.acp_utils import aci_intervals, agaci_intervals, run_other_cp_methods
-from experiments.utils.experiments_utils import load_forecast, normalize_interval_lengths
+from experiments.utils.experiments_utils import load_forecast
 
 
-# Display names for plot titles (internal name -> paper name)
-DISPLAY_NAMES = {
-    'Toy_og': 'Toy',
-}
-
-def _display_name(dataname):
-    return DISPLAY_NAMES.get(dataname, dataname)
 
 
 def _load_true_test_regimes(dataname, test_len):
     """Load known synthetic regimes; return None for real datasets."""
-    dataset_dir = "Toy_og" if dataname == "Toy" else dataname
+    dataset_dir = dataname
     if not dataset_dir.startswith("Toy"):
         return None
     path = Path("Deep_Switching_State_Space_Model/data") / dataset_dir / "simulation_data_nonlinear_d.csv"
@@ -105,11 +98,6 @@ def run_task3_for_dataset(dataname, args):
             self.alpha = args.alpha
             self.tab_gamma = args.tab_gamma
             self.aci_gamma = args.aci_gamma
-            self.agaci_eta = args.agaci_eta
-            self.agaci_lr_schedule = args.agaci_lr_schedule
-            self.agaci_width_penalty = args.agaci_width_penalty
-            self.agaci_gradient = True
-            self.agaci_coverage_loss = False
 
     ds3m_args = DS3MArgs()
 
@@ -127,6 +115,16 @@ def run_task3_for_dataset(dataname, args):
                 cached['res_metric'], cached['y_pred_mean'], cached['y_true'],
                 cached['size'], cached['d_argmax'], cached.get('y_uq'),
                 cached.get('y_lq'), cached.get('d_probs'),
+            )
+            # The vendored ACP implementation always calls the DS3M forecast
+            # method internally and does not understand our forecast cache.
+            # Load the model here so the experiment adapter remains compatible
+            # without modifying AdaptiveConformalPredictionsTimeSeries.
+            model = load_ds3m_model(
+                ds["directoryBest"],
+                ds["x_dim"], ds["y_dim"], ds["h_dim"], ds["z_dim"],
+                ds["d_dim"], ds["n_layers"], ds["learning_rate"],
+                ds["device"], bidirection=ds.get("bidirection", False),
             )
         else:
             model = load_ds3m_model(
@@ -205,14 +203,13 @@ def run_task3_for_dataset(dataname, args):
     try:
         other_cp_results = run_other_cp_methods(
             X_dummy, y_full,
-            methods=['Gaussian', 'SplitCP', 'RollingCP'],
+            methods=['Gaussian', 'SplitCP', 'EnbPI'],
             basemodel="ds3m",
             params_basemodel=shared_ds3m,
             args=ds3m_args
         )
     except Exception as e:
-        print(f"  Warning: Other CP methods failed: {e}")
-        other_cp_results = {}
+        raise RuntimeError("one or more comparison UQ methods failed") from e
 
     # Align intervals to test period
     T0 = args.aci_train_size
@@ -271,29 +268,10 @@ def run_task3_for_dataset(dataname, args):
     )
 
     # Generate plots
-    display = _display_name(dataname)
+    display = dataname
 
     # 1. Coverage vs Length trade-off
     plot_tradeoff(results_dict, display, OUTPUT_DIR / f"{dataname}_tradeoff.png")
-
-    # 2. Interval length at switches
-    plot_length_at_switches(
-        intervals_dict, y_true, switch_regimes,
-        OUTPUT_DIR / f"{dataname}_length_at_switches.png"
-    )
-
-    # 3. Coverage at switches
-    plot_coverage_at_switches(
-        intervals_dict, y_true, switch_regimes,
-        OUTPUT_DIR / f"{dataname}_coverage_at_switches.png"
-    )
-
-    # 4. Recovery comparison
-    plot_recovery_comparison(
-        intervals_dict, y_true, switch_regimes,
-        target_coverage=1.0 - args.alpha,
-        save_path=OUTPUT_DIR / f"{dataname}_recovery_comparison.png"
-    )
 
     return {
         'dataset': dataname,
@@ -313,7 +291,7 @@ def plot_tradeoff(results_dict, dataname, save_path):
         'Naive': '#95a5a6',
         'Gaussian': '#3498db',
         'SplitCP': '#2ecc71',
-        'RollingCP': '#9b59b6',
+        'EnbPI': '#9b59b6',
         'ACI': '#e67e22',
         'AgACI': '#e74c3c',
     }
@@ -321,7 +299,7 @@ def plot_tradeoff(results_dict, dataname, save_path):
         'Naive': 'o',
         'Gaussian': 's',
         'SplitCP': '^',
-        'RollingCP': 'v',
+        'EnbPI': 'v',
         'ACI': 'D',
         'AgACI': '*',
     }
@@ -342,182 +320,6 @@ def plot_tradeoff(results_dict, dataname, save_path):
     ax.set_xlabel('Median Interval Length', fontsize=12)
     ax.set_ylabel('Coverage', fontsize=12)
     ax.set_title(f'{dataname}: Coverage vs Interval Length Trade-off', fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-    ax.set_ylim(0, 1.05)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
-def plot_length_at_switches(intervals_dict, y_true, d_argmax, save_path, window=10):
-    """Plot interval length around regime switches."""
-    # Find switch points
-    switch_indices = np.where(np.diff(d_argmax) != 0)[0] + 1
-
-    if len(switch_indices) == 0:
-        print(f"  No switches found, skipping length plot")
-        return
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-
-    colors = {
-        'Naive': '#95a5a6',
-        'Gaussian': '#3498db',
-        'SplitCP': '#2ecc71',
-        'RollingCP': '#9b59b6',
-        'ACI': '#e67e22',
-        'AgACI': '#e74c3c',
-    }
-
-    t_rel = np.arange(-window, window + 1)
-
-    for method_name, (lower, upper) in intervals_dict.items():
-        lengths = upper - lower
-        avg_lengths = []
-
-        for t in t_rel:
-            vals = []
-            for sw in switch_indices:
-                idx = sw + t
-                if 0 <= idx < len(lengths) and not np.isnan(lengths[idx]):
-                    vals.append(lengths[idx])
-            avg_lengths.append(np.mean(vals) if vals else np.nan)
-
-        ax.plot(t_rel, avg_lengths,
-                color=colors.get(method_name, 'gray'),
-                marker='o' if method_name == 'AgACI' else '',
-                linewidth=2.5 if method_name == 'AgACI' else 1.5,
-                alpha=0.9 if method_name == 'AgACI' else 0.7,
-                label=method_name)
-
-    ax.axvline(x=0, color='black', linestyle='--', alpha=0.5, label='Switch point')
-    ax.set_xlabel('Time relative to switch (t=0 is switch)', fontsize=12)
-    ax.set_ylabel('Average Interval Length', fontsize=12)
-    ax.set_title(f'Interval Length Dynamics Around Regime Switches\n({len(switch_indices)} switches)', fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
-def plot_coverage_at_switches(intervals_dict, y_true, d_argmax, save_path, window=10):
-    """Plot coverage around regime switches."""
-    switch_indices = np.where(np.diff(d_argmax) != 0)[0] + 1
-
-    if len(switch_indices) == 0:
-        print(f"  No switches found, skipping coverage plot")
-        return
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-
-    colors = {
-        'Naive': '#95a5a6',
-        'Gaussian': '#3498db',
-        'SplitCP': '#2ecc71',
-        'RollingCP': '#9b59b6',
-        'ACI': '#e67e22',
-        'AgACI': '#e74c3c',
-    }
-
-    t_rel = np.arange(-window, window + 1)
-
-    for method_name, (lower, upper) in intervals_dict.items():
-        avg_coverage = []
-
-        for t in t_rel:
-            covered = []
-            for sw in switch_indices:
-                idx = sw + t
-                if 0 <= idx < len(y_true) and not np.isnan(lower[idx]) and not np.isnan(upper[idx]):
-                    covered.append(1 if lower[idx] <= y_true[idx] <= upper[idx] else 0)
-            avg_coverage.append(np.mean(covered) if covered else np.nan)
-
-        ax.plot(t_rel, avg_coverage,
-                color=colors.get(method_name, 'gray'),
-                marker='o' if method_name == 'AgACI' else '',
-                linewidth=2.5 if method_name == 'AgACI' else 1.5,
-                alpha=0.9 if method_name == 'AgACI' else 0.7,
-                label=method_name)
-
-    ax.axvline(x=0, color='black', linestyle='--', alpha=0.5, label='Switch point')
-    ax.axhline(y=0.9, color='red', linestyle=':', alpha=0.5, label='90% target')
-    ax.set_xlabel('Time relative to switch (t=0 is switch)', fontsize=12)
-    ax.set_ylabel('Coverage Rate', fontsize=12)
-    ax.set_title(f'Coverage Dynamics Around Regime Switches\n({len(switch_indices)} switches)', fontsize=13, fontweight='bold')
-    ax.legend(loc='best', fontsize=9)
-    ax.grid(True, alpha=0.3)
-    ax.set_ylim(0, 1.05)
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=200, bbox_inches='tight', facecolor='white')
-    plt.close()
-    print(f"  Saved: {save_path}")
-
-
-def plot_recovery_comparison(intervals_dict, y_true, d_argmax, target_coverage=0.9, save_path=None, window=20):
-    """Plot recovery metrics after regime switches."""
-    switch_indices = np.where(np.diff(d_argmax) != 0)[0] + 1
-
-    if len(switch_indices) == 0:
-        print(f"  No switches found, skipping recovery plot")
-        return
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-
-    colors = {
-        'Naive': '#95a5a6',
-        'Gaussian': '#3498db',
-        'SplitCP': '#2ecc71',
-        'RollingCP': '#9b59b6',
-        'ACI': '#e67e22',
-        'AgACI': '#e74c3c',
-    }
-
-    recovery_threshold = max(0.0, target_coverage - 0.05)
-    sustained_steps = 3
-
-    recovery_times = {}
-    for method_name, (lower, upper) in intervals_dict.items():
-        # Compute rolling coverage after switches
-        t_post = np.arange(0, window + 1)
-        avg_coverage_post = []
-
-        for t in t_post:
-            covered = []
-            for sw in switch_indices:
-                idx = sw + t
-                if 0 <= idx < len(y_true) and not np.isnan(lower[idx]) and not np.isnan(upper[idx]):
-                    covered.append(1 if lower[idx] <= y_true[idx] <= upper[idx] else 0)
-            avg_coverage_post.append(np.mean(covered) if covered else np.nan)
-
-        # Find recovery time
-        recovery_time = None
-        for i in range(len(avg_coverage_post) - sustained_steps + 1):
-            run = np.asarray(avg_coverage_post[i:i + sustained_steps], dtype=float)
-            if np.all(np.isfinite(run)) and np.all(run >= recovery_threshold):
-                recovery_time = i
-                break
-
-        recovery_times[method_name] = recovery_time if recovery_time is not None else window
-
-        ax.plot(t_post, avg_coverage_post,
-                color=colors.get(method_name, 'gray'),
-                marker='o' if method_name == 'AgACI' else '',
-                linewidth=2.5 if method_name == 'AgACI' else 1.5,
-                alpha=0.9 if method_name == 'AgACI' else 0.7,
-                label=f'{method_name} (rec={recovery_times[method_name]})')
-
-    ax.axhline(y=target_coverage, color='red', linestyle='--', alpha=0.5, label=f'{target_coverage:.0%} target')
-    ax.axhline(y=recovery_threshold, color='orange', linestyle=':', alpha=0.5, label=f'{recovery_threshold:.0%} threshold')
-    ax.set_xlabel('Time steps after switch', fontsize=12)
-    ax.set_ylabel('Coverage Rate', fontsize=12)
-    ax.set_title(f'Coverage Recovery After Regime Switches\n({len(switch_indices)} switches)', fontsize=13, fontweight='bold')
     ax.legend(loc='best', fontsize=9)
     ax.grid(True, alpha=0.3)
     ax.set_ylim(0, 1.05)
@@ -578,8 +380,8 @@ def create_summary_table(results):
 def main():
     parser = argparse.ArgumentParser(description="Task 3: UQ Analysis")
     parser.add_argument("--datasets", nargs="+",
-                        default=["Toy_og", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
-                        help="Datasets to process (Pernod requires proprietary data; pass it explicitly if available)")
+                        default=["Toy", "Sleep", "Unemployment", "Electricity", "Hangzhou"],
+                        help="Released datasets to process")
     parser.add_argument("--aci-train-size", type=int, default=30,
                         help="ACI calibration window size")
     parser.add_argument("--alpha", type=float, default=0.1,
@@ -589,13 +391,6 @@ def main():
                         help="Gamma values for ACI experts (wide grid for diverse experts)")
     parser.add_argument("--aci-gamma", type=float, default=0.01,
                         help="Fixed gamma for single-ACI (Gibbs & Candes 2021)")
-    parser.add_argument("--agaci-eta", type=float, default=0.1,
-                        help="AgACI rate for non-adaptive ablation schedules")
-    parser.add_argument("--agaci-lr-schedule", type=str, default="adaptive",
-                        choices=["adaptive", "constant", "sqrt", "log", "poly025", "poly06"],
-                        help="AgACI learning-rate schedule; adaptive matches opera::BOA")
-    parser.add_argument("--agaci-width-penalty", type=float, default=0.1,
-                        help="Width penalty in IS loss (encourages narrower intervals)")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -608,15 +403,22 @@ def main():
     print("="*70)
 
     results = []
+    failed = []
     for dataname in args.datasets:
         try:
             result = run_task3_for_dataset(dataname, args)
             if result:
                 results.append(result)
+            else:
+                failed.append(dataname)
         except Exception as e:
             print(f"  Error: {e}")
             import traceback
             traceback.print_exc()
+            failed.append(dataname)
+
+    if failed:
+        raise RuntimeError(f"UQ analysis failed for: {', '.join(failed)}")
 
     if results:
         create_summary_table(results)

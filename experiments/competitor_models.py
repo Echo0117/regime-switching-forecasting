@@ -74,7 +74,7 @@ class S4Regressor(BaseReg):
         verbose=True,
         seed=42,
     ):
-        import importlib, random
+        import random
         import numpy as np
         import torch
         import torch.nn as nn
@@ -85,7 +85,6 @@ class S4Regressor(BaseReg):
 
         # S4D import path handled in isolation by _load_s4d (below); we do not
         # permanently mutate sys.path here to avoid shadowing DS3M's packages.
-        import os, sys
 
         self.torch, self.nn, self.optim = torch, nn, optim
         self.device = torch.device(device)
@@ -156,7 +155,6 @@ class S4Regressor(BaseReg):
         return X.reshape(N, self.lags, 1)
 
     def _make_loaders(self, Xr, y):
-        import numpy as np
         torch = self.torch
         # split train/val
         n = len(y)
@@ -271,7 +269,6 @@ class S4Regressor(BaseReg):
         return self
 
     def predict(self, X):
-        import numpy as np
         torch = self.torch
         Xr = self._reshape(X)
         self.model.eval()
@@ -507,94 +504,44 @@ class MCDropoutGRU(BaseReg):
         preds = np.stack(preds, axis=0)  # (S, N)
         return preds.mean(axis=0)        # mean prediction for ACI residuals
 
-class GPTorchSparse(BaseReg):
-    """Sparse variational GP (inducing points) via GPyTorch; falls back to sklearn if gpytorch not installed."""
-    def __init__(self, lags, num_inducing=128, iters=300, lr=0.01, device="cpu"):
+class GPRegressor(BaseReg):
+    """Gaussian Process regression with an RBF kernel (Task 1 GP baseline).
+
+    Uses scikit-learn's exact GP with an ARD RBF kernel plus a white-noise term,
+    matching the GP baseline described in the paper.  Inputs are the ``lags``
+    most recent observations.
+
+    ``n_restarts_optimizer`` is deliberately left unseeded.  The caller seeds
+    NumPy once per dataset, which makes the restarts reproducible within this
+    pipeline; passing ``random_state`` here would instead reseed per fit and
+    change which local optimum the marginal-likelihood search reaches.
+    """
+
+    def __init__(self, lags):
         self.lags = int(lags)
-        self.num_inducing = int(num_inducing)
-        self.iters = int(iters)
-        self.lr = float(lr)
-        self.device = device
-        try:
-            import torch, gpytorch
-            self.torch, self.gpytorch = torch, gpytorch
-            self._ok = True
-        except Exception:
-            self._ok = False
 
     def fit(self, X, y):
-        if not self._ok:
-            from sklearn.gaussian_process import GaussianProcessRegressor
-            from sklearn.gaussian_process.kernels import RBF, WhiteKernel
-            self._sk = GaussianProcessRegressor(
-                kernel=1.0 * RBF(
-                    length_scale=np.ones(X.shape[1]),
-                    length_scale_bounds=(1e-2, 1e2),
-                ) + WhiteKernel(
-                    noise_level=1e-3,
-                    noise_level_bounds=(1e-5, 1e1),
-                ),
-                alpha=1e-4,
-                normalize_y=True,
-                n_restarts_optimizer=3,
-            )
-            self._sk.fit(np.asarray(X), np.asarray(y).reshape(-1))
-            return self
-
-        torch, gpytorch = self.torch, self.gpytorch
-        X = torch.from_numpy(np.asarray(X, np.float32)).to(self.device)
-        y = torch.from_numpy(np.asarray(y, np.float32)).reshape(-1).to(self.device)
-        N, D = X.shape
-        Z_idx = torch.linspace(0, N-1, steps=min(self.num_inducing, N)).round().long()
-        inducing_points = X[Z_idx, :]
-
-        class SVGP(gpytorch.models.ApproximateGP):
-            def __init__(self, inducing_points):
-                variational_distribution = gpytorch.variational.CholeskyVariationalDistribution(inducing_points.size(0))
-                variational_strategy = gpytorch.variational.VariationalStrategy(
-                    self, inducing_points, variational_distribution, learn_inducing_locations=True
-                )
-                super().__init__(variational_strategy)
-                self.mean_module = gpytorch.means.ConstantMean()
-                self.covar_module = gpytorch.kernels.ScaleKernel(
-                    gpytorch.kernels.RBFKernel(ard_num_dims=D)
-                )
-            def forward(self, x):
-                mean_x = self.mean_module(x)
-                covar_x = self.covar_module(x)
-                return gpytorch.distributions.MultivariateNormal(mean_x, covar_x)
-
-        self.likelihood = gpytorch.likelihoods.GaussianLikelihood().to(self.device)
-        self.model = SVGP(inducing_points).to(self.device)
-        self.model.train(); self.likelihood.train()
-
-        optimizer = torch.optim.Adam([
-            {'params': self.model.parameters()},
-            {'params': self.likelihood.parameters()},
-        ], lr=self.lr)
-        mll = gpytorch.mlls.VariationalELBO(self.likelihood, self.model, num_data=N)
-
-        for _ in range(self.iters):
-            optimizer.zero_grad(set_to_none=True)
-            output = self.model(X)
-            loss = -mll(output, y)
-            loss.backward(); optimizer.step()
+        from sklearn.gaussian_process import GaussianProcessRegressor
+        from sklearn.gaussian_process.kernels import RBF, WhiteKernel
+        X = np.asarray(X)
+        self._gp = GaussianProcessRegressor(
+            kernel=1.0 * RBF(
+                length_scale=np.ones(X.shape[1]),
+                length_scale_bounds=(1e-2, 1e2),
+            ) + WhiteKernel(
+                noise_level=1e-3,
+                noise_level_bounds=(1e-5, 1e1),
+            ),
+            alpha=1e-4,
+            normalize_y=True,
+            n_restarts_optimizer=3,
+        )
+        self._gp.fit(X, np.asarray(y).reshape(-1))
         return self
 
     def predict(self, X):
-        if not self._ok:
-            return self._sk.predict(np.asarray(X))
-        torch, gpytorch = self.torch, self.gpytorch
-        self.model.eval(); self.likelihood.eval()
-        X = torch.from_numpy(np.asarray(X, np.float32)).to(self.device)
-        with torch.no_grad():
-            preds = self.likelihood(self.model(X))
-            mean = preds.mean
-        return mean.detach().cpu().numpy()
+        return self._gp.predict(np.asarray(X))
 
-
-# competitor_models.py (add this class alongside your other models)
-import numpy as np
 
 class DS3MWrapper:
     """
@@ -665,30 +612,17 @@ class DS3MWrapper:
                 self.seed = None
                 self.data_dir = None
         args = _Args(self.problem, self.train_size)
-        if self.problem == "Toy":
-            candidates = [
-                os.path.join("Deep_Switching_State_Space_Model", "data", "Toy"),
-                os.path.join("Deep_Switching_State_Space_Model", "data", "Toy_og"),
-                os.path.join("Deep_Switching_State_Space_Model", "data", "Toy_exp1"),
-            ]
-            for cand in candidates:
-                if os.path.exists(os.path.join(cand, "simulation_data_nonlinear_y.csv")):
-                    args.data_dir = cand
-                    break
-            if args.data_dir is None:
-                base = os.path.join("Deep_Switching_State_Space_Model", "data")
-                for cand in sorted(os.listdir(base)):
-                    if not cand.startswith("Toy_"):
-                        continue
-                    data_path = os.path.join(base, cand, "simulation_data_nonlinear_y.csv")
-                    if os.path.exists(data_path):
-                        args.data_dir = os.path.join(base, cand)
-                        break
+
+        # Key the forecast cache by the dataset directory that actually gets
+        # loaded, not by the caller's label.  `load_ds3m_data` derives both the
+        # data path and the checkpoint directory from this identifier, so keying
+        # the cache the same way is what makes every task share one DS3M fit.
+        cache_key = os.path.basename(args.data_dir) if args.data_dir else self.problem
 
         # 0) try cache
         cached = None
         if self.use_cache and not self.force_new:
-            cached = load_forecast(self.problem)
+            cached = load_forecast(cache_key)
 
         if cached is None:
             # 1) load DS³M dataset + trained checkpoint
@@ -766,8 +700,8 @@ class DS3MWrapper:
                 z_true=ds.get("z_true"),
                 d_probs=d_probs,
             )
-            # 3) save to cache for reuse
-            save_forecast(res_dict, self.problem)
+            # 3) save to cache for reuse (same key it was looked up under)
+            save_forecast(res_dict, cache_key)
         else:
             res_dict = cached
 

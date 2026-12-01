@@ -3,16 +3,14 @@ numpy==1.26.4
 pandas==2.3.2
 scipy
 scikit-learn
-statsmodels==0.14.5
 
 # Plotting
 matplotlib==3.10.5
 seaborn==0.13.2
-tqdm==4.67.1
 
 # Deep forecasting backbone (DS3M) and S4 baseline
 torch
 einops          # required by the S4 baseline (s4/models/s4/s4d.py)
 
-# Change-point detection baseline (Task 2)
+# Change-point detection baseline (Task 2 and the Task 1 CPD forecaster)
 ruptures
