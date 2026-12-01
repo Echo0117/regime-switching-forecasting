@@ -1,14 +1,58 @@
 import os, sys, numpy as np
 
+# Vendored S4 lives at <repo_root>/s4/models/s4/s4d.py and imports `src.models.nn`,
+# so the s4/ dir must be on sys.path for `models.s4.s4d` to resolve. We import it
+# exactly once, in isolation: prepend s4/, import, then restore sys.path and evict
+# the s4-local `src`/`models` modules so they cannot shadow DS3M's own packages.
+_VENDORED_S4_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "s4")
+_S4D_CACHE = None
+_S4D_TRIED = False
+_S4D_ERROR = None
+
+
+def _load_s4d(vendored_dir=None):
+    """Import the official S4D class once, in isolation. Returns S4D or None."""
+    global _S4D_CACHE, _S4D_TRIED, _S4D_ERROR
+    if _S4D_TRIED:
+        return _S4D_CACHE
+    _S4D_TRIED = True
+    import importlib
+    candidates = [d for d in (vendored_dir, _VENDORED_S4_DIR) if d]
+    for d in candidates:
+        d = os.path.abspath(d)
+        if not os.path.isfile(os.path.join(d, "models", "s4", "s4d.py")):
+            continue
+        saved_path = list(sys.path)
+        saved_mods = set(sys.modules)
+        sys.path.insert(0, d)
+        try:
+            m = importlib.import_module("models.s4.s4d")
+            _S4D_CACHE = getattr(m, "S4D", None)
+        except Exception as exc:
+            _S4D_CACHE = None
+            _S4D_ERROR = exc
+        finally:
+            sys.path[:] = saved_path
+            for name in list(sys.modules):
+                if name in saved_mods:
+                    continue
+                if name.split(".")[0] in ("src", "models"):
+                    del sys.modules[name]
+        if _S4D_CACHE is not None:
+            break
+    return _S4D_CACHE
+
+
 class BaseReg:
     def fit(self, X, y): raise NotImplementedError
     def predict(self, X): raise NotImplementedError
 
 class S4Regressor(BaseReg):
     """
-    Uses the official S4D if available (pass --s4-path to repo root so models/s4/s4d.py is importable).
-    Else falls back to a causal Conv1d tower.
-    Adds early stopping and per-epoch metrics.
+    Official S4D forecasting baseline with early stopping.
+
+    Import or initialization failures are fatal: silently substituting a Conv1D
+    model would produce a result labelled "S4" that is not an S4 result.
     """
     def __init__(
         self,
@@ -30,7 +74,7 @@ class S4Regressor(BaseReg):
         verbose=True,
         seed=42,
     ):
-        import importlib, random
+        import random
         import numpy as np
         import torch
         import torch.nn as nn
@@ -39,12 +83,8 @@ class S4Regressor(BaseReg):
         # Repro
         random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
 
-        # extend sys.path if user passed the repo root
-        import os, sys
-        if s4_path:
-            s4_path = os.path.abspath(s4_path)
-            if s4_path not in sys.path:
-                sys.path.insert(0, s4_path)
+        # S4D import path handled in isolation by _load_s4d (below); we do not
+        # permanently mutate sys.path here to avoid shadowing DS3M's packages.
 
         self.torch, self.nn, self.optim = torch, nn, optim
         self.device = torch.device(device)
@@ -62,71 +102,44 @@ class S4Regressor(BaseReg):
         self.grad_clip = float(grad_clip)
         self.verbose = bool(verbose)
 
-        # try to import S4D
-        S4D = None
-        for mod in ("models.s4.s4d", "s4.s4d", "s4d"):
-            try:
-                m = importlib.import_module(mod)
-                S4D = getattr(m, "S4D", None)
-                if S4D is not None: break
-            except Exception:
-                pass
-        self.using_fallback = S4D is None
-        if self.verbose:
-            print("[S4] using_fallback:", self.using_fallback)
+        # try to import the official S4D (isolated, cached once per process)
+        S4D = _load_s4d(s4_path)
+        if S4D is None:
+            detail = f": {_S4D_ERROR}" if _S4D_ERROR is not None else ""
+            raise ImportError(
+                "Could not import vendored official S4D; install requirements.txt "
+                f"and verify s4/models/s4/s4d.py{detail}"
+            )
+        self.using_fallback = False
+        Dropout = nn.Dropout
+        S4D_cls = S4D
 
-        if self.using_fallback:
-            class CausalConvModel(nn.Module):
-                def __init__(self, lags, d_model, n_layers, p):
-                    super().__init__()
-                    layers = []
-                    in_ch = 1
-                    for i in range(n_layers):
-                        conv = nn.Conv1d(in_ch, d_model, kernel_size=3, padding=2, dilation=2**i)
-                        layers += [conv, nn.GELU(), nn.Dropout(p)]
-                        in_ch = d_model
-                    self.net = nn.Sequential(*layers)
-                    self.head = nn.Linear(d_model, 1)
-                def forward(self, x):
-                    # x: (B, L, 1)
-                    x = x.transpose(1, 2)      # -> (B, 1, L)
-                    z = self.net(x)            # -> (B, d_model, L)
-                    z = z.mean(dim=-1)         # pool over time
-                    return self.head(z).squeeze(-1)
-            self.model = CausalConvModel(self.lags, self.d_model, self.n_layers, self.dropout).to(self.device)
-        else:
-            Dropout = nn.Dropout
-            def s4_lr(base): return min(1e-3, base)
-            S4D_cls = S4D
-            class S4Backbone(nn.Module):
-                def __init__(self, L, d_model, n_layers, p):
-                    super().__init__()
-                    self.enc = nn.Linear(1, d_model)
-                    self.blocks = nn.ModuleList([
-                        S4D_cls(d_model, dropout=p, transposed=True, lr=s4_lr(1e-3))
-                        for _ in range(n_layers)
-                    ])
-                    self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(n_layers)])
-                    self.drops = nn.ModuleList([Dropout(p) for _ in range(n_layers)])
-                    # lightweight residual MLP head (helps nonlinearity)
-                    self.head = nn.Sequential(
-                        nn.Linear(d_model, d_model),
-                        nn.GELU(),
-                        nn.Linear(d_model, 1),
-                    )
-                def forward(self, x):
-                    # x: (B, L, 1)
-                    x = self.enc(x)                      # (B,L,d_model)
-                    x = x.transpose(-1, -2)             # (B,d_model,L)
-                    for s4, ln, dp in zip(self.blocks, self.norms, self.drops):
-                        z = x
-                        z, _ = s4(z)                     # (B,d_model,L)
-                        z = dp(z)
-                        x = ln((z + x).transpose(-1, -2)).transpose(-1, -2)
-                    x = x.transpose(-1, -2)             # (B,L,d_model)
-                    x = x[:, -1, :]                     # take last step (next-step forecast)
-                    return self.head(x).squeeze(-1)
-            self.model = S4Backbone(self.lags, self.d_model, self.n_layers, self.dropout).to(self.device)
+        class S4Backbone(nn.Module):
+            def __init__(self, L, d_model, n_layers, p):
+                super().__init__()
+                self.enc = nn.Linear(1, d_model)
+                self.blocks = nn.ModuleList([
+                    S4D_cls(d_model, dropout=p, transposed=True, lr=1e-3)
+                    for _ in range(n_layers)
+                ])
+                self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(n_layers)])
+                self.drops = nn.ModuleList([Dropout(p) for _ in range(n_layers)])
+                self.head = nn.Sequential(
+                    nn.Linear(d_model, d_model),
+                    nn.GELU(),
+                    nn.Linear(d_model, 1),
+                )
+
+            def forward(self, x):
+                x = self.enc(x).transpose(-1, -2)
+                for s4, ln, dp in zip(self.blocks, self.norms, self.drops):
+                    z, _ = s4(x)
+                    x = ln((dp(z) + x).transpose(-1, -2)).transpose(-1, -2)
+                return self.head(x.transpose(-1, -2)[:, -1, :]).squeeze(-1)
+
+        self.model = S4Backbone(
+            self.lags, self.d_model, self.n_layers, self.dropout
+        ).to(self.device)
 
         if self.device.type == "cuda":
             torch.backends.cudnn.benchmark = True
@@ -142,7 +155,6 @@ class S4Regressor(BaseReg):
         return X.reshape(N, self.lags, 1)
 
     def _make_loaders(self, Xr, y):
-        import numpy as np
         torch = self.torch
         # split train/val
         n = len(y)
@@ -171,8 +183,23 @@ class S4Regressor(BaseReg):
 
         dl_tr, dl_val = self._make_loaders(Xr, y)
 
-        # Optimizer (will work for both fallback and S4D; S4D has _optim hints internally)
-        opt = self.optim.AdamW(self.model.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        # Honour the official S4D parameter-specific optimizer hints (notably
+        # zero weight decay and the SSM learning rate) while using the baseline
+        # settings for the encoder, norms, and prediction head.
+        base_parameters = []
+        special_groups = []
+        for parameter in self.model.parameters():
+            optim_config = getattr(parameter, "_optim", None)
+            if optim_config is None:
+                base_parameters.append(parameter)
+            else:
+                special_groups.append({"params": [parameter], **optim_config})
+        parameter_groups = [{
+            "params": base_parameters,
+            "lr": self.lr,
+            "weight_decay": self.weight_decay,
+        }, *special_groups]
+        opt = self.optim.AdamW(parameter_groups)
         loss_fn = nn.MSELoss()
 
         best_val = float("inf")
@@ -242,7 +269,6 @@ class S4Regressor(BaseReg):
         return self
 
     def predict(self, X):
-        import numpy as np
         torch = self.torch
         Xr = self._reshape(X)
         self.model.eval()
@@ -478,86 +504,44 @@ class MCDropoutGRU(BaseReg):
         preds = np.stack(preds, axis=0)  # (S, N)
         return preds.mean(axis=0)        # mean prediction for ACI residuals
 
-class GPTorchSparse(BaseReg):
-    """Sparse variational GP (inducing points) via GPyTorch; falls back to sklearn if gpytorch not installed."""
-    def __init__(self, lags, num_inducing=128, iters=300, lr=0.01, device="cpu"):
+class GPRegressor(BaseReg):
+    """Gaussian Process regression with an RBF kernel (Task 1 GP baseline).
+
+    Uses scikit-learn's exact GP with an ARD RBF kernel plus a white-noise term,
+    matching the GP baseline described in the paper.  Inputs are the ``lags``
+    most recent observations.
+
+    ``n_restarts_optimizer`` is deliberately left unseeded.  The caller seeds
+    NumPy once per dataset, which makes the restarts reproducible within this
+    pipeline; passing ``random_state`` here would instead reseed per fit and
+    change which local optimum the marginal-likelihood search reaches.
+    """
+
+    def __init__(self, lags):
         self.lags = int(lags)
-        self.num_inducing = int(num_inducing)
-        self.iters = int(iters)
-        self.lr = float(lr)
-        self.device = device
-        try:
-            import torch, gpytorch
-            self.torch, self.gpytorch = torch, gpytorch
-            self._ok = True
-        except Exception:
-            self._ok = False
 
     def fit(self, X, y):
-        if not self._ok:
-            from sklearn.gaussian_process import GaussianProcessRegressor
-            from sklearn.gaussian_process.kernels import RBF, WhiteKernel
-            self._sk = GaussianProcessRegressor(
-                kernel=1.0*RBF(length_scale=np.ones(X.shape[1])) + WhiteKernel(1e-3),
-                normalize_y=True
-            )
-            self._sk.fit(np.asarray(X), np.asarray(y).reshape(-1))
-            return self
-
-        torch, gpytorch = self.torch, self.gpytorch
-        X = torch.from_numpy(np.asarray(X, np.float32)).to(self.device)
-        y = torch.from_numpy(np.asarray(y, np.float32)).reshape(-1).to(self.device)
-        N, D = X.shape
-        Z_idx = torch.linspace(0, N-1, steps=min(self.num_inducing, N)).round().long()
-        inducing_points = X[Z_idx, :]
-
-        class SVGP(gpytorch.models.ApproximateGP):
-            def __init__(self, inducing_points):
-                variational_distribution = gpytorch.variational.CholeskyVariationalDistribution(inducing_points.size(0))
-                variational_strategy = gpytorch.variational.VariationalStrategy(
-                    self, inducing_points, variational_distribution, learn_inducing_locations=True
-                )
-                super().__init__(variational_strategy)
-                self.mean_module = gpytorch.means.ConstantMean()
-                self.covar_module = gpytorch.kernels.ScaleKernel(
-                    gpytorch.kernels.RBFKernel(ard_num_dims=D)
-                )
-            def forward(self, x):
-                mean_x = self.mean_module(x)
-                covar_x = self.covar_module(x)
-                return gpytorch.distributions.MultivariateNormal(mean_x, covar_x)
-
-        self.likelihood = gpytorch.likelihoods.GaussianLikelihood().to(self.device)
-        self.model = SVGP(inducing_points).to(self.device)
-        self.model.train(); self.likelihood.train()
-
-        optimizer = torch.optim.Adam([
-            {'params': self.model.parameters()},
-            {'params': self.likelihood.parameters()},
-        ], lr=self.lr)
-        mll = gpytorch.mlls.VariationalELBO(self.likelihood, self.model, num_data=N)
-
-        for _ in range(self.iters):
-            optimizer.zero_grad(set_to_none=True)
-            output = self.model(X)
-            loss = -mll(output, y)
-            loss.backward(); optimizer.step()
+        from sklearn.gaussian_process import GaussianProcessRegressor
+        from sklearn.gaussian_process.kernels import RBF, WhiteKernel
+        X = np.asarray(X)
+        self._gp = GaussianProcessRegressor(
+            kernel=1.0 * RBF(
+                length_scale=np.ones(X.shape[1]),
+                length_scale_bounds=(1e-2, 1e2),
+            ) + WhiteKernel(
+                noise_level=1e-3,
+                noise_level_bounds=(1e-5, 1e1),
+            ),
+            alpha=1e-4,
+            normalize_y=True,
+            n_restarts_optimizer=3,
+        )
+        self._gp.fit(X, np.asarray(y).reshape(-1))
         return self
 
     def predict(self, X):
-        if not self._ok:
-            return self._sk.predict(np.asarray(X))
-        torch, gpytorch = self.torch, self.gpytorch
-        self.model.eval(); self.likelihood.eval()
-        X = torch.from_numpy(np.asarray(X, np.float32)).to(self.device)
-        with torch.no_grad():
-            preds = self.likelihood(self.model(X))
-            mean = preds.mean
-        return mean.detach().cpu().numpy()
+        return self._gp.predict(np.asarray(X))
 
-
-# competitor_models.py (add this class alongside your other models)
-import numpy as np
 
 class DS3MWrapper:
     """
@@ -594,7 +578,8 @@ class DS3MWrapper:
                  train_size=20,
                  device="cpu",
                  use_cache=True,
-                 force_new=False):
+                 force_new=False,
+                 test_len_override=None):
         self.lags = int(lags)
         self.problem = problem
         self.target_dim = int(target_dim)
@@ -602,6 +587,7 @@ class DS3MWrapper:
         self.device = device
         self.use_cache = bool(use_cache)
         self.force_new = bool(force_new)
+        self.test_len_override = None if test_len_override is None else int(test_len_override)
 
         # filled during fit()
         self._yhat_all = None
@@ -623,12 +609,20 @@ class DS3MWrapper:
             def __init__(self, problem, train_size):
                 self.problem = problem
                 self.train_size = train_size
+                self.seed = None
+                self.data_dir = None
         args = _Args(self.problem, self.train_size)
+
+        # Key the forecast cache by the dataset directory that actually gets
+        # loaded, not by the caller's label.  `load_ds3m_data` derives both the
+        # data path and the checkpoint directory from this identifier, so keying
+        # the cache the same way is what makes every task share one DS3M fit.
+        cache_key = os.path.basename(args.data_dir) if args.data_dir else self.problem
 
         # 0) try cache
         cached = None
         if self.use_cache and not self.force_new:
-            cached = load_forecast(self.problem)
+            cached = load_forecast(cache_key)
 
         if cached is None:
             # 1) load DS³M dataset + trained checkpoint
@@ -640,16 +634,41 @@ class DS3MWrapper:
                 ds["device"], bidirection=ds["bidirection"],
             )
             # 2) one-step prediction on the test block
-            res, testForecast_mean, testOriginal, size, d_argmax, uq, lq = forecast(
+            res, testForecast_mean, testOriginal, size, d_argmax, uq, lq, d_probs = forecast(
                 model,
-                ds["testX"], ds["testY"],
-                ds["moments"], ds["d_dim"],
-                ds["means"], ds["trend"],
-                ds["test_len"], ds["freq"],
+                ds["testX"],
+                ds["testY"],
+                ds["moments"],
+                ds["d_dim"],
+                ds["means"],
+                ds["trend"],
+                ds["test_len"],
+                ds["freq"],
                 ds["RawDataOriginal"],
                 remove_mean=ds["remove_mean"],
                 remove_residual=ds["remove_residual"],
+                dataname=ds["dataname"],
             )
+            # model.eval()  # <- important: disable dropout etc.
+            # res, testForecast_mean, testOriginal, size, d_argmax, uq, lq = forecast(
+            #     model,
+            #     ds["X_all_s"],          # standardized full exogenous matrix (N, x_dim)
+            #     ds["y_all_s"],          # standardized full target (N,)
+            #     ds["train_end"],        # integer split point
+            #     ds["testX"],            # keep passing if your plotting needs it; not used by forecast now
+            #     ds["testY"],            # idem
+            #     ds["moments"],
+            #     ds["d_dim"],
+            #     ds["means"],
+            #     ds["trend"],
+            #     ds["test_len"],
+            #     ds["freq"],
+            #     ds["RawDataOriginal"],
+            #     remove_mean=ds["remove_mean"],
+            #     remove_residual=ds["remove_residual"],
+            #     forecaststep=1,
+            #     MC_S=200,
+            # )
 
             res_dict = dict(
                 y_pred_mean=testForecast_mean,
@@ -663,9 +682,26 @@ class DS3MWrapper:
                 device=ds["device"],
                 test_len=ds["test_len"],
                 predict_dim=ds["predict_dim"],
+                # Additional fields needed for proper cache restoration
+                d_dim=ds["d_dim"],
+                figdirectory=ds.get("figdirectory"),
+                RawDataOriginal=ds.get("RawDataOriginal"),
+                testX=ds.get("testX"),
+                testY=ds.get("testY"),
+                data=ds.get("data"),
+                states=ds.get("states"),
+                res=res,
+                moments=ds.get("moments"),
+                freq=ds.get("freq"),
+                means=ds.get("means"),
+                remove_mean=ds.get("remove_mean", False),
+                remove_residual=ds.get("remove_residual", False),
+                trend=ds.get("trend"),
+                z_true=ds.get("z_true"),
+                d_probs=d_probs,
             )
-            # 3) save to cache for reuse
-            save_forecast(res_dict, self.problem)
+            # 3) save to cache for reuse (same key it was looked up under)
+            save_forecast(res_dict, cache_key)
         else:
             res_dict = cached
 
@@ -683,6 +719,8 @@ class DS3MWrapper:
 
         res = self._get_ds3m_forecast()
         test_len = int(res["test_len"])
+        if self.test_len_override is not None:
+            test_len = min(test_len, self.test_len_override)
         self._test_len = test_len
 
         # testForecast_mean has shape (T_test, D) or (T_test,) – normalize to (T_test, D)
@@ -693,6 +731,11 @@ class DS3MWrapper:
         # Select target dimension
         td = np.clip(self.target_dim, 0, y_pred_mean.shape[1] - 1)
         y_pred_1d = y_pred_mean[:, td].reshape(-1)
+
+        # NOTE: Previously applied a mean-offset correction for remove_residual
+        # datasets (Seattle). This was masking the real alignment bug in forecast()
+        # which has now been fixed (trend[-test_len:] is used uniformly).
+        # The offset hack is removed to avoid silently corrupting correct results.
 
         # Build a length-N vector and place predictions on the tail (the harness
         # computes metrics only on [N - test_len : N], i.e., the test tail).

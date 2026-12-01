@@ -1,17 +1,13 @@
 # %%
 import warnings
 import os
-import copy
 import numpy as np
 import random
 import pandas as pd
-import matplotlib.pyplot as plt
-from torch.optim.lr_scheduler import ReduceLROnPlateau
 import time
 import matplotlib
-import argparse
 from pathlib import Path
-import os, sys
+import sys
 
 HERE = os.path.dirname(__file__)
 PROJ_ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -28,8 +24,6 @@ from Deep_Switching_State_Space_Model.src.utils import *
 import torch.utils.data
 import torch.utils
 import torch
-import seaborn as sns
-import matplotlib
 
 matplotlib.use("Agg")  # Set backend before importing pyplot
 warnings.filterwarnings("ignore")
@@ -54,9 +48,22 @@ def load_ds3m_data(args):
     # %%
     dataname = args.problem
     print(dataname)
-    retry = 1
 
-    if dataname == "Toy":
+    # Determine data directory and dataset identifier
+    if hasattr(args, 'data_dir') and args.data_dir is not None:
+        # Custom data directory (e.g., Deep_Switching_State_Space_Model/data/Toy_exp2_V1_0.5_V2_1.0)
+        data_dir = args.data_dir
+        # Extract dataset identifier from directory name
+        dataset_id = os.path.basename(data_dir)
+    else:
+        # Default data directory
+        data_dir = f"Deep_Switching_State_Space_Model/data/{dataname}"
+        dataset_id = dataname
+
+    print(f"Data directory: {data_dir}")
+    print(f"Dataset ID: {dataset_id}")
+
+    if dataname == "Toy" or dataset_id.startswith('Toy'):
 
         freq = 1
         test_len = 500
@@ -69,56 +76,13 @@ def load_ds3m_data(args):
         z_dim = 2  # Dimension of the latent variable z
         d_dim = 2  # Dimension of the latent variable d
         n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
         learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 100  # Number of epochs for training
 
-        RawDataOriginal = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Toy/simulation_data_nonlinear_y.csv",
-            header=None,
-        ).values
+        data_path = f"{data_dir}/simulation_data_nonlinear_y.csv"
+        print(f"Loading data from: {data_path}")
+
+        RawDataOriginal = pd.read_csv(data_path, header=None).values
         RawDataOriginal = RawDataOriginal.reshape(-1, 1, 1)
-
-    # %%
-    if dataname == "Lorenz":
-
-        freq = 1
-        test_len = 1000
-        timestep = 5
-        predict_dim = 10
-        look_back = timestep
-
-        # hyperparameters
-        x_dim = predict_dim  # Dimension of x
-        y_dim = predict_dim  # Dimension of y #equal to predict_len
-        h_dim = 20  # Dimension of the hidden states in RNN
-        z_dim = 3  # Dimension of the latent variable z
-        d_dim = 2  # Dimension of the latent variable d
-        n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
-        learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 300
-
-        import json
-
-        f = open("Deep_Switching_State_Space_Model/data/Lorenz/lorenz.json")
-        data_st_all = json.load(f)
-        D = len(data_st_all["data"][0][0])
-        factors_true = torch.FloatTensor(data_st_all["factors"])
-        z_true = torch.FloatTensor(data_st_all["latents"])
-        z_true = z_true[:, 2000:5000]
-        data_st = np.array(data_st_all["data"])
-        data_st = data_st[:, 2000:5000]
-        data_st = data_st + data_st[0].std(axis=0) * 0.001 * np.random.randn(
-            data_st.shape[1], 10
-        )  # added noise
-        data_st = (data_st - data_st[0].mean(axis=0)) / data_st[0].std(axis=0)  # added
-        states = np.zeros(z_true.numpy().shape[0:2])
-        states[z_true.numpy()[:, :, 0] > 0] = 1
-        states = torch.LongTensor(states)
-        RawDataOriginal = data_st.transpose(1, 0, 2)
 
     # %%
     if dataname == "Sleep":
@@ -134,10 +98,7 @@ def load_ds3m_data(args):
         z_dim = 1  # Dimension of the latent variable z
         d_dim = 2  # Dimension of the latent variable d
         n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
         learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 100
         dataset = pd.read_csv(
             "Deep_Switching_State_Space_Model/data/Sleep/b1.txt", sep=" ", header=None
         )
@@ -158,10 +119,7 @@ def load_ds3m_data(args):
         z_dim = 2  # Dimension of the latent variable z
         d_dim = 2  # Dimension of the latent variable d
         n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
         learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 500  # Number of epochs for training
 
         RawDataOriginal = (
             pd.read_csv(
@@ -192,10 +150,7 @@ def load_ds3m_data(args):
         z_dim = 40  # int(predict_dim/2) # Dimension of the latent variable z
         d_dim = 2  # Dimension of the latent variable d
         n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
         learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # 512 # Batch size
-        n_epochs = 100
 
         from scipy.io import loadmat
 
@@ -203,71 +158,6 @@ def load_ds3m_data(args):
             "Deep_Switching_State_Space_Model/data/Hangzhou/hangzhou.mat"
         )["tensor"].astype("float")
         RawDataOriginal = RawDataOriginal.transpose(1, 2, 0)
-        RawDataOriginal.shape
-
-    # %%
-    if dataname == "Seattle":
-        remove_residual = True
-        bidirection = True
-
-        freq = 288
-        test_len = 5 * freq
-        timestep = 12  # 24 #int(freq/3)
-        predict_dim = 323
-
-        # hyperparameters
-        x_dim = predict_dim  # Dimension of x
-        y_dim = predict_dim  # Dimension of y #equal to predict_len
-        h_dim = 40  # Dimension of the hidden states in RNN
-        z_dim = 10  # Dimension of the latent variable z
-        d_dim = 2  # Dimension of the latent variable d
-        n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
-        learning_rate = 1e-2  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 100
-
-        # Dataset Preprocessing
-        RawDataOriginal = (
-            np.load("Deep_Switching_State_Space_Model/data/Seattle/seattle.npz")[
-                "arr_0"
-            ]
-            .astype("float")
-            .transpose(1, 0)
-        )
-        RawDataOriginal = RawDataOriginal.reshape((-1, freq, RawDataOriginal.shape[1]))
-        RawDataOriginal.shape
-
-    # %%
-    if dataname == "Pacific":
-
-        remove_mean = True
-        bidirection = True
-
-        freq = 12
-        test_len = 5 * freq
-        timestep = 24  # 12#freq*3
-        predict_dim = 2520
-
-        # hyperparameters
-        x_dim = predict_dim  # Dimension of x
-        y_dim = predict_dim  # Dimension of y #equal to predict_len
-        h_dim = 200  # Dimension of the hidden states in RNN
-        z_dim = 50  # Dimension of the latent variable z
-        d_dim = 2  # Dimension of the latent variable d
-        n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
-        learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # Batch size
-        n_epochs = 100
-
-        # Dataset Preprocessing
-        RawDataOriginal = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Pacific/pacific.tsv",
-            sep="\t",
-            header=None,
-        ).values.reshape(-1, 30 * 84)[3:]
-        RawDataOriginal = RawDataOriginal.reshape(-1, 12, RawDataOriginal.shape[1])
         RawDataOriginal.shape
 
     # %%
@@ -285,16 +175,14 @@ def load_ds3m_data(args):
         z_dim = 10  # Dimension of the latent variable z
         d_dim = 2  # Dimension of the latent variable d
         n_layers = 1  # Number of the layers of the RNN
-        clip = 10  # Gradient clips
         learning_rate = 1e-3  # Learning rate
-        batch_size = 64  # 256 # Batch size
-        n_epochs = 100  # Number of epochs for training
 
         RawDataOriginal = pd.read_csv(DataPath)
         RawDataOriginal = RawDataOriginal[RawDataOriginal["Date"] < "2019-12-31"]
         RawDataOriginal = RawDataOriginal["Load"].values
         RawDataOriginal = RawDataOriginal.reshape(-1, 1, predict_dim)
 
+    # %%
     # %%
     if remove_mean:
         means = np.expand_dims(
@@ -312,24 +200,30 @@ def load_ds3m_data(args):
         data = data[1:, :] - trend
 
     # Split into train and test data
+    # Dataset-specific fixes for alignment issues:
+    # - Electricity: Use [(-test_len-timestep-1):-1] to fix -1 shift
+    # - Other datasets: Use standard [-test_len - timestep :] indexing
+
     if dataname == "Unemployment":
         length = len(data) - test_len
         train_len = int(length)
         train_data = data[:train_len]
         valid_data = data[:train_len]
-        test_data = data[(-test_len - timestep - 1) : -1]
-
-    elif dataname == "Lorenz":
-        train_len = 1000 + timestep
-        valid_len = len(data) - train_len - test_len
-        train_data = data[:train_len]
-        valid_data = data[(train_len) : (train_len + valid_len)]
-        test_data = data[(-test_len - timestep - 1) : -1]
+        test_data = data[-test_len - timestep :]
 
     elif dataname == "Sleep":
         train_len = 1000
         train_data = data[:train_len]
         valid_data = data[:train_len]
+        test_data = data[-test_len - timestep :]
+    elif dataname == "Electricity":
+        # Special fix for Electricity: exclude last element to fix -1 alignment
+        length = len(data) - test_len
+        train_len = int(length * 0.75)
+        valid_len = int(length * 0.25)
+
+        train_data = data[:train_len]
+        valid_data = data[train_len : train_len + valid_len]
         test_data = data[-test_len - timestep :]
     else:
         length = len(data) - test_len
@@ -337,8 +231,8 @@ def load_ds3m_data(args):
         valid_len = int(length * 0.25)
 
         train_data = data[:train_len]
-        valid_data = data[(train_len) : (train_len + valid_len)]
-        test_data = data[(-test_len - timestep - 1) : -1]
+        valid_data = data[train_len : train_len + valid_len]
+        test_data = data[-test_len - timestep :]
 
     # %%
     # Normalize the dataset
@@ -370,14 +264,13 @@ def load_ds3m_data(args):
     testY = torch.from_numpy(testY).float()
 
     # %%
+    # Use dataset_id for checkpoint directory (includes exp2 info if present)
     directoryBest = os.path.join(
-        "Deep_Switching_State_Space_Model", "results", "checkpoints", dataname
+        "Deep_Switching_State_Space_Model", "results", "checkpoints", dataset_id
     )
     figdirectory = os.path.join("figures")
-    if not os.path.exists(directoryBest):
-        os.makedirs(directoryBest)
-    if not os.path.exists(figdirectory):
-        os.makedirs(figdirectory)
+    os.makedirs(directoryBest, exist_ok=True)
+    os.makedirs(figdirectory, exist_ok=True)
     figdirectory = figdirectory + "/" + dataname + "_"
 
     # %%
@@ -390,6 +283,9 @@ def load_ds3m_data(args):
     validY = validY.to(device)
     testY = testY.to(device)
 
+    # Set target_dim based on the dataset - default to 0 for single-dim, or predict_dim-1 for multi-dim
+    # For Electricity with 48 dimensions, this would be 47
+    target_dim = predict_dim - 1 if predict_dim > 1 else 0
     return {
         "trainX": trainX,
         "trainY": trainY,
@@ -414,15 +310,14 @@ def load_ds3m_data(args):
         "device": device,
         "directoryBest": directoryBest,
         "figdirectory": figdirectory,
-        "states": states if dataname == "Lorenz" else None,
         "dataname": dataname,
         "remove_mean": remove_mean,
         "remove_residual": remove_residual,
         "longterm": longterm,
         "bidirection": bidirection,
         "data": data,
-        "z_true": z_true if dataname == "Lorenz" else None,
         "learning_rate": learning_rate,
+        "target_dim": target_dim,
     }
 
 
@@ -446,6 +341,7 @@ def forecast(
     remove_residual=False,
     forecaststep=1,
     MC_S=200,
+    dataname=None,
 ):
 
     forecast_MC, forecast_d_MC, forecast_z_MC = model._forecastingMultiStep(
@@ -464,10 +360,13 @@ def forecast(
     testY_inversed = normalize_invert(testY.cpu().numpy().transpose(1, 0, 2), moments)
     size = testY_inversed.shape[0]
 
-    forecast_d_MC_argmax = []
+    counts = []
     for i in range(d_dim):
-        forecast_d_MC_argmax.append(np.sum(forecast_d_MC[:, -1, :, :] == i, axis=0))
-    forecast_d_MC_argmax = np.argmax(np.array(forecast_d_MC_argmax), axis=0).reshape(-1)
+        counts.append(np.sum(forecast_d_MC[:, -1, :, :] == i, axis=0))
+    counts = np.array(counts).reshape(d_dim, -1)      # (d_dim, T) — squeeze extra dims
+    forecast_d_MC_argmax = np.argmax(counts, axis=0).reshape(-1)
+    # Soft probabilities: fraction of MC samples assigned to each regime
+    forecast_d_probs = (counts / MC_S).T              # (T, d_dim)
 
     if remove_mean:
         testForecast_mean = np.mean(all_testForecast, axis=1) + np.tile(
@@ -480,18 +379,28 @@ def forecast(
             means[0, :, :], (int(test_len / freq), 1)
         )
     elif remove_residual:
-        testForecast_mean = np.mean(all_testForecast, axis=1) + trend[-test_len:, :]
+        # Residual reconstruction: diff[i] = orig[i+1] - orig[i], trend[i] = orig[i]
+        # Model predicts diff at positions [-test_len:], so to reconstruct:
+        #   orig[-test_len+j+1] = diff[-test_len+j] + trend[-test_len+j]
+        # trend[-test_len:] gives orig[N-test_len-1 .. N-2], reconstructing
+        # orig[N-test_len .. N-1] = the last test_len values of original data.
+        trend_tail = trend[-test_len:, :]
+
+        testForecast_mean = np.mean(all_testForecast, axis=1) + trend_tail
         testForecast_uq = (
-            np.quantile(all_testForecast, 0.95, axis=1) + trend[-test_len:, :]
+            np.quantile(all_testForecast, 0.95, axis=1) + trend_tail
         )
         testForecast_lq = (
-            np.quantile(all_testForecast, 0.05, axis=1) + trend[-test_len:, :]
+            np.quantile(all_testForecast, 0.05, axis=1) + trend_tail
         )
     else:
         testForecast_mean = np.mean(all_testForecast, axis=1)
         testForecast_uq = np.quantile(all_testForecast, 0.95, axis=1)
         testForecast_lq = np.quantile(all_testForecast, 0.05, axis=1)
 
+    # Extract ground truth: last test_len values of original data.
+    # For remove_residual datasets, predictions reconstruct orig[N-test_len .. N-1],
+    # so GT must also be the last test_len values.
     testOriginal = RawDataOriginal[-int(test_len / freq) :, :, :].reshape(
         -1, RawDataOriginal.shape[2]
     )
@@ -508,141 +417,48 @@ def forecast(
         forecast_d_MC_argmax,
         testForecast_uq,
         testForecast_lq,
+        forecast_d_probs,
     )
 
+def get_full_d_argmax(model, ds, forecaststep=1, MC_S=200):
+    """
+    Get d_argmax (regime indicators) for the entire dataset (train+valid+test).
 
-# %%
-# if restore == False:
+    Parameters
+    ----------
+    model : DSSSM
+        Trained DS3M model
+    ds : dict
+        Dataset dictionary from load_ds3m_data
+    forecaststep : int
+        Forecast horizon (typically 1)
+    MC_S : int
+        Number of Monte Carlo samples
 
+    Returns
+    -------
+    d_argmax_full : np.ndarray, shape (N_total,)
+        Regime indicators for full dataset (train+valid+test combined)
+    """
+    d_dim = ds["d_dim"]
 
-# def retrain(
-#     model,
-#     optimizer,
-#     trainX,
-#     trainY,
-#     validX,
-#     validY,
-#     testX,
-#     testY,
-#     epoch,
-#     batch_size,
-#     n_epochs,
-#     x_dim,
-#     y_dim,
-#     h_dim,
-#     z_dim,
-#     d_dim,
-#     n_layers,
-#     learning_rate,
-#     dataname,
-#     directoryBest,
-#     retry=1,
-#     device="cpu",
-# ):
-#     unique_states = 0
+    # Concatenate all splits
+    X_full = torch.cat([ds["trainX"], ds["validX"], ds["testX"]], dim=1)  # (L, N_total, D)
+    Y_full = torch.cat([ds["trainY"], ds["validY"], ds["testY"]], dim=1)  # (L, N_total, D)
 
-#     while unique_states < 2:
-#         # Init model
-#         model = DSSSM(
-#             x_dim, y_dim, h_dim, z_dim, d_dim, n_layers, device, bidirection
-#         ).to(device)
-#         # Optimizer
-#         total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-#         print("The total number of parameters:", total_params)
+    # Run forecasting to get regime indicators
+    with torch.no_grad():
+        forecast_MC, forecast_d_MC, forecast_z_MC = model._forecastingMultiStep(
+            X_full, Y_full, forecaststep, MC_S
+        )
 
-#         optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
-#         scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.1, patience=10)
-#         early_stopping = EarlyStopping(20, verbose=True)
-#         loss_train_list, loss_valid_list, loss_test_list = [], [], []
-#         best_validation = 1e5
-#         best_validation_temp = 1e5
+    # Extract d_argmax (most likely regime at each timestep)
+    forecast_d_MC_argmax = []
+    for i in range(d_dim):
+        forecast_d_MC_argmax.append(np.sum(forecast_d_MC[:, -1, :, :] == i, axis=0))
+    d_argmax_full = np.argmax(np.array(forecast_d_MC_argmax), axis=0).reshape(-1)
 
-#         for i in range(retry):
-#             print("n_epochs", n_epochs)
-#             for epoch in range(1, n_epochs + 1):
-
-#                 # Training
-#                 (
-#                     all_d_t_sampled_train,
-#                     all_z_t_sampled_train,
-#                     loss_train,
-#                     all_d_posterior_train,
-#                     all_z_posterior_mean_train,
-#                 ) = train(model, optimizer, trainX, trainY, epoch, batch_size, n_epochs)
-
-#                 # Validation
-#                 if dataname in ["Unemployment", "Sleep"]:
-#                     loss_valid = loss_train
-#                 else:
-#                     (
-#                         all_d_t_sampled_valid,
-#                         all_z_t_sampled_valid,
-#                         loss_valid,
-#                         all_d_posterior_valid,
-#                         all_z_posterior_mean_valid,
-#                     ) = test(model, validX, validY, epoch, "valid")
-
-#                 # Testing
-#                 (
-#                     all_d_t_sampled_test,
-#                     all_z_t_sampled_test,
-#                     loss_test,
-#                     all_d_posterior_test,
-#                     all_z_posterior_mean_test,
-#                 ) = test(model, testX, testY, epoch, "test")
-#                 loss_train_list.append(loss_train)
-#                 loss_valid_list.append(loss_valid)
-#                 loss_test_list.append(loss_test)
-
-#                 if loss_valid < best_validation:
-#                     best_validation = copy.deepcopy(loss_valid)
-#                     torch.save(
-#                         {
-#                             "epoch": epoch,
-#                             "model_state_dict": model.state_dict(),
-#                             "optimizer_state_dict": optimizer.state_dict(),
-#                             "loss": loss_train,
-#                         },
-#                         os.path.join(directoryBest, "best_temp.tar"),
-#                     )
-
-#                 # Learning rate scheduler
-#                 scheduler.step(loss_valid)
-#                 print("Learning rate:", optimizer.param_groups[0]["lr"])
-
-#                 # Early stopping
-#                 loss_valid_average = np.average(loss_valid_list)
-#                 early_stopping(loss_valid_average, model)
-#                 if early_stopping.early_stop:
-#                     print("Early stopping")
-#                     break
-
-#             print("Running Time:", time.time() - start)
-
-#             if best_validation < best_validation_temp:
-#                 best_validation_temp = best_validation
-#                 PATH = os.path.join(directoryBest, "best.tar")
-#                 checkpoint = torch.load(os.path.join(directoryBest, "best_temp.tar"))
-#                 model.load_state_dict(checkpoint["model_state_dict"])
-#                 optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-#                 torch.save(
-#                     {
-#                         "epoch": checkpoint["epoch"],
-#                         "model_state_dict": model.state_dict(),
-#                         "optimizer_state_dict": optimizer.state_dict(),
-#                         "loss": checkpoint["loss"],
-#                     },
-#                     PATH,
-#                 )
-
-#         # 训练后检查离散状态数
-#         _, _, _, _, forecast_d_MC_argmax, _, _ = forecast(
-#             model, testX, testY, forecaststep=1, MC_S=200
-#         )
-#         unique_states = len(np.unique(forecast_d_MC_argmax))
-
-#     os.remove(os.path.join(directoryBest, "best_temp.tar"))
-
+    return d_argmax_full
 
 # %%
 # Reload the parameters
@@ -658,7 +474,11 @@ def load_ds3m_model(
     device,
     bidirection=False,
 ):
-    PATH = os.path.join(directoryBest, "checkpoint.tar")
+    # check if checkpoint exists. if not, load best.tar
+    if os.path.exists(os.path.join(directoryBest, "checkpoint.tar")):
+        PATH = os.path.join(directoryBest, "checkpoint.tar")
+    else:
+        PATH = os.path.join(directoryBest, "best.tar")
 
     model = DSSSM(x_dim, y_dim, h_dim, z_dim, d_dim, n_layers, device, bidirection).to(
         device
@@ -673,597 +493,3 @@ def load_ds3m_model(
     print("Epoch:", epoch)
 
     return model
-
-
-# %%
-
-
-def plot_results(
-    model,
-    testForecast_mean,
-    testOriginal,
-    size,
-    forecast_d_MC_argmax,
-    testForecast_uq,
-    testForecast_lq,
-    RawDataOriginal,
-    d_dim,
-    predict_dim,
-    dataname,
-    figdirectory,
-    device,
-    test_len,
-    z_true=None,
-    trend=None,
-    testX=None,
-    testY=None,
-    data=None,
-    states=None,
-    res=None,
-    moments=None,
-    freq=None,
-    means=None,
-    remove_mean=False,
-    remove_residual=False,
-    forecaststep=1,
-    MC_S=200,
-):
-
-    my_cmap = matplotlib.cm.get_cmap("rainbow")
-    cmap = plt.get_cmap("RdBu", d_dim)
-
-    # %%
-    if dataname == "Toy":
-
-        d_original = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Toy/simulation_data_nonlinear_d.csv",
-            header=None,
-        ).values.reshape(-1)[-test_len:]
-        z_original = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Toy/simulation_data_nonlinear_z.csv",
-            header=None,
-        ).values.reshape(-1)[-test_len:]
-
-        DSARF = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Toy/Toy_s_forecasted_dsarf.csv",
-            header=None,
-        ).values
-        DSARF = np.concatenate((np.array([[1]]), DSARF))
-        SNLDS = pd.read_csv(
-            "Deep_Switching_State_Space_Model/data/Toy/Toy_s_forecasted_snlds.csv",
-            header=None,
-        ).values
-
-        DS3M = forecast_d_MC_argmax  # d(state) value
-        acc = accuracy_score(d_original[-size:], DS3M)
-        if acc < 0.5:
-            DS3M = 1 - DS3M
-        DSARF = DSARF
-        SNLDS = 1 - SNLDS[-size:]
-
-        inferX = (
-            torch.from_numpy(np.expand_dims(data[(-test_len - 1) : -1], axis=0))
-            .float()
-            .to(device)
-        )
-        inferY = (
-            torch.from_numpy(np.expand_dims(data[-test_len:], axis=0))
-            .float()
-            .to(device)
-        )
-        (
-            all_d_t_sampled_plot_test,
-            all_z_t_sampled_test,
-            loss_test,
-            all_d_posterior_test,
-            all_z_posterior_mean_test,
-        ) = test(model, inferX, inferY, 0, "test")
-        d_infer = all_d_t_sampled_plot_test[:, 1, 0]
-        d_infer = d_infer
-
-        xticks_int = 10
-        fig, (ax1, ax4, ax3, ax5, ax6) = plt.subplots(
-            5,
-            1,
-            figsize=(20, 10),
-            sharex=True,
-            gridspec_kw={"height_ratios": [3, 0.5, 0.5, 0.5, 0.5]},
-        )
-
-        ######
-        _ = ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testOriginal.reshape(-1),
-            label="original $y_t$",
-        )
-        _ = ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_mean.reshape(-1),
-            color="red",
-            label="forecasted mean for $y_t$",
-        )
-        _ = ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_uq.reshape(-1),
-            color="grey",
-            alpha=0.8,
-        )
-        _ = ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_lq.reshape(-1),
-            color="grey",
-            alpha=0.8,
-        )
-        _ = ax1.fill_between(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_uq.reshape(-1),
-            testForecast_lq.reshape(-1),
-            color="grey",
-            alpha=0.2,
-            label="90% confidence interval",
-        )
-        _ = ax1.set_xlim(0, size)
-        _ = ax1.legend()
-        _ = ax1.set_title("Prediction for $y_t$")
-
-        ######
-        _ = sns.heatmap(
-            d_original[-size:].reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax4,
-        )
-        _ = ax4.set_xticks(np.round(np.arange(0, size, xticks_int)))
-        _ = ax4.set_xticklabels(np.round(np.arange(0, size, xticks_int)))
-        _ = ax4.set_ylabel("True", fontweight="bold", c="red")
-        _ = ax4.set_yticks([])
-
-        ######
-        _ = sns.heatmap(
-            DS3M.reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax3,
-        )
-        _ = ax3.set_xticks(np.round(np.arange(0, size, xticks_int)))
-        _ = ax3.set_xticklabels(np.round(np.arange(0, size, xticks_int)))
-        _ = ax3.set_ylabel("DS$^3$M", fontweight="bold")
-        _ = ax3.set_yticks([])
-
-        _ = sns.heatmap(
-            DSARF.reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax5,
-        )
-        _ = ax5.set_xticks(np.round(np.arange(0, size, xticks_int)))
-        _ = ax5.set_xticklabels(np.round(np.arange(0, size, xticks_int)))
-        _ = ax5.set_ylabel("DSARF", fontweight="bold")
-        _ = ax5.set_yticks([])
-
-        _ = sns.heatmap(
-            SNLDS.reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax6,
-        )
-        _ = ax6.set_xticks(np.round(np.arange(0, size, xticks_int)))
-        _ = ax6.set_xticklabels(np.round(np.arange(0, size, xticks_int)))
-        _ = ax6.set_ylabel("SNLDS", fontweight="bold")
-        _ = ax6.set_yticks([])
-        plt.savefig(figdirectory + "Prediction.png", format="png")
-        plt.show()
-
-        save_results_to_csv(
-            dataname, d_original[-size:], DS3M, d_infer, res, type_val=""
-        )
-
-    # %%
-    if dataname == "Lorenz":
-
-        trainX2 = torch.from_numpy(RawDataOriginal[:1000, :, :]).float().to(device)
-        trainY2 = torch.from_numpy(RawDataOriginal[1:1001, :, :]).float().to(device)
-        (
-            all_d_t_sampled_plot_test,
-            all_z_t_sampled_test,
-            loss_test,
-            all_d_posterior_test,
-            all_z_posterior_mean_test,
-        ) = test(model, trainX2, trainY2, 0, "test")
-        latents = z_true[0, 1:1001, :]
-        categories = all_d_t_sampled_plot_test[:, 1:, :].reshape(-1)
-        colormap = np.array(["r", "b", "g", "y"])
-        from mpl_toolkits.mplot3d import Axes3D
-
-        fig = plt.figure()
-        ax = fig.add_subplot(111, projection="3d")
-        ax.scatter(latents[:, 0], latents[:, 1], latents[:, 2], c=colormap[categories])
-        plt.savefig(figdirectory + "Prediction.png", format="png")
-        plt.show()
-
-        testX2 = (
-            torch.from_numpy(RawDataOriginal[(-test_len - 1) : -1, :, :])
-            .float()
-            .to(device)
-        )
-        testY2 = torch.from_numpy(RawDataOriginal[-test_len:, :, :]).float().to(device)
-        (
-            all_d_t_sampled_plot_test,
-            all_z_t_sampled_test,
-            loss_test,
-            all_d_posterior_test,
-            all_z_posterior_mean_test,
-        ) = test(model, testX2, testY2, 0, "test")
-        categories = all_d_t_sampled_plot_test[:, 1:, :].reshape(-1)
-
-        save_results_to_csv(
-            dataname,
-            states.numpy().reshape(-1)[-testX.shape[1] :],
-            forecast_d_MC_argmax,
-            categories,
-            res,
-            type_val="",
-        )
-
-    # %%
-    if dataname == "Sleep":
-
-        xticks_int = 100
-
-        fig, (ax1, ax2) = plt.subplots(
-            2, 1, figsize=(20, 4), sharex=True, gridspec_kw={"height_ratios": [3, 0.5]}
-        )
-        ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testOriginal.reshape(-1),
-            label="original",
-        )
-        ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_mean.reshape(-1),
-            color="red",
-            label="forecasted mean",
-        )
-        ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_uq.reshape(-1),
-            color="grey",
-            alpha=0.8,
-        )
-        ax1.plot(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_lq.reshape(-1),
-            color="grey",
-            alpha=0.8,
-        )
-        ax1.fill_between(
-            np.arange(size * predict_dim) / predict_dim,
-            testForecast_uq.reshape(-1),
-            testForecast_lq.reshape(-1),
-            color="grey",
-            alpha=0.2,
-        )
-        ax1.legend()
-
-        sns.heatmap(
-            1 - forecast_d_MC_argmax.reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax2,
-        )
-        ax2.set_xticks(np.round(np.arange(0, size, xticks_int)))
-        ax2.set_xticklabels(np.round(np.arange(0, size, xticks_int)))
-        ax5 = ax2.twinx()
-
-        plt.savefig(figdirectory + "Prediction.png", format="png")
-        plt.show()
-
-        save_rmse_mape(dataname, res)
-
-    # %%
-    if dataname == "Unemployment":
-
-        xticklabels = list()
-        for i in np.arange(2002, 2022):
-            xticklabels.append(str(i) + " Jan")
-
-        xticks_int = 100
-        fig, (ax1, ax2) = plt.subplots(
-            2, 1, figsize=(20, 4), sharex=True, gridspec_kw={"height_ratios": [3, 0.5]}
-        )
-
-        _ = ax1.plot(testOriginal.reshape(-1), label="original")
-        _ = ax1.plot(testForecast_mean.reshape(-1), color="red", label="predict")
-        _ = ax1.plot(testForecast_uq.reshape(-1), color="grey", alpha=0.8)
-        _ = ax1.plot(testForecast_lq.reshape(-1), color="grey", alpha=0.8)
-        _ = ax1.fill_between(
-            np.arange(size),
-            testForecast_uq.reshape(-1),
-            testForecast_lq.reshape(-1),
-            color="grey",
-            alpha=0.4,
-        )
-        _ = ax1.legend()
-
-        _ = sns.heatmap(
-            1 - forecast_d_MC_argmax.reshape(1, -1),
-            linewidth=0,
-            cbar=False,
-            alpha=1,
-            cmap=cmap,
-            vmin=0,
-            vmax=1,
-            ax=ax2,
-        )
-
-        _ = ax2.set_xticks(np.arange(9, test_len, 12))
-        _ = ax2.set_xticklabels(xticklabels)
-        _ = plt.xticks(rotation=0)
-        _ = plt.suptitle("%s" % (dataname))
-        plt.savefig(figdirectory + "Prediction.png", format="png")
-        plt.show()
-
-        save_rmse_mape(dataname, res)
-
-    # %%
-    if dataname == "Hangzhou":
-        for station in [0, 40]:
-            fig, (ax1, ax2) = plt.subplots(
-                2,
-                1,
-                figsize=(10, 4),
-                sharex=True,
-                gridspec_kw={"height_ratios": [3, 0.5]},
-            )
-            ax1.plot(testOriginal[:, station], label="original")
-            ax1.plot(testForecast_mean[:, station], label="predict")
-            ax1.plot(testForecast_uq[:, station], color="grey", alpha=0.8)
-            ax1.plot(testForecast_lq[:, station], color="grey", alpha=0.8)
-            ax1.fill_between(
-                np.arange(size),
-                testForecast_uq[:, station],
-                testForecast_lq[:, station],
-                color="grey",
-                alpha=0.4,
-            )
-            ax1.legend()
-            sns.heatmap(
-                1 - forecast_d_MC_argmax.reshape(1, -1),
-                linewidth=0,
-                cbar=False,
-                alpha=1,
-                cmap=cmap,
-                vmin=0,
-                vmax=1,
-                ax=ax2,
-            )
-
-            plt.suptitle("%s #%i" % (dataname, station))
-            plt.savefig(figdirectory + "Station %i" % (station) + ".png", format="png")
-            plt.show()
-
-        save_rmse_mape(dataname, res)
-
-        print("Long term:")
-        (
-            res,
-            testForecast_mean,
-            testOriginal,
-            size,
-            forecast_d_MC_argmax,
-            testForecast_uq,
-            testForecast_lq,
-        ) = forecast(
-            model,
-            testX[:, 0:1, :],
-            testY[:, 0:1, :],
-            moments,
-            d_dim,
-            means,
-            trend,
-            test_len,
-            freq,
-            RawDataOriginal,
-            remove_mean,
-            remove_residual,
-            forecaststep,
-            MC_S,
-        )
-
-        save_rmse_mape(dataname, res, "Long-term")
-
-    # %%
-    if dataname == "Seattle":
-        for station in [0, 322]:
-            fig, (ax1, ax2) = plt.subplots(
-                2,
-                1,
-                figsize=(10, 4),
-                sharex=True,
-                gridspec_kw={"height_ratios": [3, 0.5]},
-            )
-            ax1.plot(testOriginal[:, station], label="original")
-            ax1.plot(testForecast_mean[:, station], label="predict")
-            ax1.plot(testForecast_uq[:, station], color="grey", alpha=0.8)
-            ax1.plot(testForecast_lq[:, station], color="grey", alpha=0.8)
-            ax1.fill_between(
-                np.arange(size),
-                testForecast_uq[:, station],
-                testForecast_lq[:, station],
-                color="grey",
-                alpha=0.4,
-            )
-            ax1.legend()
-            sns.heatmap(
-                forecast_d_MC_argmax.reshape(1, -1),
-                linewidth=0,
-                cbar=False,
-                alpha=1,
-                cmap=cmap,
-                vmin=0,
-                vmax=1,
-                ax=ax2,
-            )
-
-            plt.suptitle("%s #%i" % (dataname, station))
-            plt.savefig(figdirectory + "Station %i" % (station) + ".png", format="png")
-            plt.show()
-
-        save_rmse_mape(dataname, res)
-
-        print("Long term:")
-        (
-            res,
-            testForecast_mean,
-            testOriginal,
-            size,
-            forecast_d_MC_argmax,
-            testForecast_uq,
-            testForecast_lq,
-        ) = forecast(
-            model,
-            testX[:, 0:1, :],
-            testY[:, 0:1, :],
-            moments,
-            d_dim,
-            means,
-            trend,
-            test_len,
-            freq,
-            RawDataOriginal,
-            remove_mean,
-            remove_residual,
-            forecaststep,
-            MC_S,
-        )
-
-        save_rmse_mape(dataname, res, "Long-term")
-
-    # %%
-    if dataname == "Pacific":
-
-        for station in [0, 840]:
-            fig, (ax1, ax2) = plt.subplots(
-                2,
-                1,
-                figsize=(10, 4),
-                sharex=True,
-                gridspec_kw={"height_ratios": [3, 0.5]},
-            )
-
-            ax1.plot(testOriginal[:, station], label="original")
-            ax1.plot(testForecast_mean[:, station], label="predict")
-            ax1.plot(testForecast_uq[:, station], color="grey", alpha=0.8)
-            ax1.plot(testForecast_lq[:, station], color="grey", alpha=0.8)
-            ax1.fill_between(
-                np.arange(size),
-                testForecast_uq[:, station],
-                testForecast_lq[:, station],
-                color="grey",
-                alpha=0.4,
-            )
-            ax1.legend()
-
-            sns.heatmap(
-                forecast_d_MC_argmax.reshape(1, -1),
-                linewidth=0,
-                cbar=False,
-                alpha=1,
-                cmap=cmap,
-                vmin=0,
-                vmax=1,
-                ax=ax2,
-            )
-
-            plt.suptitle("%s #%i" % (dataname, station))
-            plt.savefig(figdirectory + "Station %i" % (station) + ".png", format="png")
-            plt.show()
-
-        save_rmse_mape(dataname, res)
-
-        print("Long term:")
-        (
-            res,
-            testForecast_mean,
-            testOriginal,
-            size,
-            forecast_d_MC_argmax,
-            testForecast_uq,
-            testForecast_lq,
-        ) = forecast(
-            model,
-            testX[:, 0:1, :],
-            testY[:, 0:1, :],
-            moments,
-            d_dim,
-            means,
-            trend,
-            test_len,
-            freq,
-            RawDataOriginal,
-            remove_mean,
-            remove_residual,
-            forecaststep,
-            MC_S,
-        )
-
-        save_rmse_mape(dataname, res, "Long-term")
-
-    # %%
-    if dataname == "Electricity":
-        for station in [0, 24]:
-            fig, (ax1, ax2) = plt.subplots(
-                2,
-                1,
-                figsize=(10, 4),
-                sharex=True,
-                gridspec_kw={"height_ratios": [3, 0.5]},
-            )
-            ax1.plot(testOriginal[:, station], label="original")
-            ax1.plot(testForecast_mean[:, station], label="predict")
-            ax1.plot(testForecast_uq[:, station], color="grey", alpha=0.8)
-            ax1.plot(testForecast_lq[:, station], color="grey", alpha=0.8)
-            ax1.fill_between(
-                np.arange(size),
-                testForecast_uq[:, station],
-                testForecast_lq[:, station],
-                color="grey",
-                alpha=0.4,
-            )
-            ax1.legend()
-            sns.heatmap(
-                forecast_d_MC_argmax.reshape(1, -1),
-                linewidth=0,
-                cbar=False,
-                alpha=1,
-                cmap=cmap,
-                vmin=0,
-                vmax=1,
-                ax=ax2,
-            )
-
-            plt.suptitle("%s #%i" % (dataname, station))
-            plt.savefig(figdirectory + "Station %i" % (station) + ".png", format="png")
-            plt.show()
-
-        save_rmse_mape(dataname, res)

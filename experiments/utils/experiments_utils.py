@@ -1,10 +1,7 @@
 import os, json
-from matplotlib import pyplot as plt
 import numpy as np
 from pathlib import Path
 import sys
-import seaborn as sns
-
 
 HERE = os.path.dirname(__file__)
 PROJ_ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -12,12 +9,25 @@ if PROJ_ROOT not in sys.path:
     sys.path.insert(0, PROJ_ROOT)
 
 
+# Cache alignment version — bump this whenever the forecast() alignment
+# logic changes (e.g., Seattle trend fix) to invalidate stale caches.
+_CACHE_ALIGNMENT_VERSION = 3  # v1 = original (Seattle bug), v2 = unified trend fix, v3 = add d_probs
+
 CACHE_DIR = Path("cached_forecasts")
 CACHE_DIR.mkdir(exist_ok=True)
 
 
 def cache_path(problem: str) -> Path:
-    """generate the cache file path for the dataset"""
+    """Generate the cache file path for the dataset.
+
+    Includes alignment version in the filename so that stale caches
+    from a previous alignment logic are automatically bypassed.
+    """
+    return CACHE_DIR / f"{problem}_ds3m_forecast_v{_CACHE_ALIGNMENT_VERSION}.npz"
+
+
+def _legacy_cache_path(problem: str) -> Path:
+    """Old cache path without version — used to detect stale caches."""
     return CACHE_DIR / f"{problem}_ds3m_forecast.npz"
 
 
@@ -50,16 +60,36 @@ def save_forecast(result_dict: dict, problem: str) -> None:
         remove_residual=result_dict.get("remove_residual", False),
         trend=result_dict.get("trend", None),
         z_true=result_dict.get("z_true", None),
+        d_probs=result_dict.get("d_probs", None),
+        cache_alignment_version=_CACHE_ALIGNMENT_VERSION,
     )
     print(f"[CACHE] forecast saved to {path}")
 
 
 def load_forecast(problem: str):
-    """cache file exists, load it; otherwise return None"""
+    """Load cached forecast.  Returns None if no valid cache exists.
+
+    Only loads caches matching the current alignment version.  Legacy
+    (unversioned) caches are detected and a warning is printed.
+    """
     path = cache_path(problem)
+
+    # Warn about stale legacy cache
+    legacy = _legacy_cache_path(problem)
+    if legacy.exists() and not path.exists():
+        print(f"[CACHE] WARNING: stale legacy cache found at {legacy} — "
+              f"ignoring (alignment version mismatch). "
+              f"Run with force_new=True or delete {legacy}.")
+
     if path.exists():
         data = np.load(path, allow_pickle=True)
-        print(f"[CACHE] loaded cached forecast from {path}")
+        # Verify alignment version inside the file
+        cached_version = int(data["cache_alignment_version"]) if "cache_alignment_version" in data else 1
+        if cached_version != _CACHE_ALIGNMENT_VERSION:
+            print(f"[CACHE] WARNING: cache version mismatch ({cached_version} vs "
+                  f"{_CACHE_ALIGNMENT_VERSION}), ignoring {path}")
+            return None
+        print(f"[CACHE] loaded cached forecast from {path} (v{_CACHE_ALIGNMENT_VERSION})")
         return dict(
             y_pred_mean=data["y_pred_mean"],
             y_true=data["y_true"],
@@ -88,213 +118,6 @@ def load_forecast(problem: str):
             remove_residual=data.get("remove_residual", False),
             trend=data.get("trend", None),
             z_true=data.get("z_true", None),
+            d_probs=data.get("d_probs", None),
         )
     return None
-
-def plot_results_with_ds3m_aci(
-    dataname,
-    testOriginal,  # shape (T, D)  (or (T, D, 1) will reshape)
-    testForecast_mean,  # shape (T, D)
-    d_dim,
-    forecast_d_MC_argmax,  # shape (T, D) or (T, 1)
-    # ---- dsm related ----
-    dsm_lower=None,
-    dsm_upper=None,
-    # ---- ACI related ----
-    aci_lower=None,  # shape (T - T0,)
-    aci_upper=None,  # shape (T - T0,)
-    T0=None,  # train size T0
-    target_dim=0,  # only plot this dimension
-    coverage=None,  # coverage ratio
-    width=None,  # average width of ACI intervals
-):
-    # check if testForecast_mean and testOriginal are 2D
-    if testOriginal.ndim == 3 and testOriginal.shape[2] == 1:
-        testOriginal = testOriginal.reshape(
-            testOriginal.shape[0], testOriginal.shape[1]
-        )
-    if testForecast_mean.ndim == 3 and testForecast_mean.shape[2] == 1:
-        testForecast_mean = testForecast_mean.reshape(
-            testForecast_mean.shape[0], testForecast_mean.shape[1]
-        )
-
-    T = testOriginal.shape[0]
-    assert (
-        testForecast_mean.shape[0] == T
-    ), "Time length mismatch for testForecast_mean/testOriginal"
-
-    # only plot this dimension
-    y_true_1d = testOriginal[:, target_dim]
-    y_pred_1d = testForecast_mean[:, target_dim]
-
-    td = target_dim
-    tt = np.arange(T)
-
-    print(f"[INFO] Plotting results for {dataname} (dim={target_dim})")
-    print(f"[INFO] T={T}, target_dim={td}, d_dim={d_dim}")
-
-    plt.figure(figsize=(10, 4))
-    # ==================== plot results with DS³M MC intervals ====================
-
-    if dsm_lower is not None and dsm_upper is not None:
-        print("[INFO] Plotting DS³M MC intervals...")
-        plt.plot(
-            tt, y_true_1d, color="black", lw=1.0, label="True"
-        )
-        if dsm_lower.ndim == 2:
-            dl = dsm_lower[:, td]
-            du = dsm_upper[:, td]
-        else:
-            dl = dsm_lower
-            du = dsm_upper
-
-        plt.fill_between(
-            tt, dl, du, color="gray", alpha=0.35, label="DS³M MC interval"
-        )
-    # ACI intervals
-    if aci_lower is not None and aci_upper is not None and T0 is not None:
-        tt_test = np.arange(T0, T)  # ACI coverage only applies to test set
-        if len(aci_lower) != T - T0 or len(aci_upper) != T - T0:
-            print(
-                f"[WARN] ACI interval length {len(aci_lower)} != T-T0={T-T0}, auto-trim might be needed."
-            )
-            # auto-trim to match T-T0
-            min_len = min(len(aci_lower), T - T0)
-            aci_lower = aci_lower[:min_len]
-            aci_upper = aci_upper[:min_len]
-            tt_test = tt_test[:min_len]
-
-        # ==================== plot results with ACI intervals ====================
-
-        plt.plot(
-            tt_test,
-            y_true_1d[T0 : T0 + len(tt_test)],
-            color="black",
-            lw=1.0,
-            label="True",
-        )
-        plt.plot(
-            tt_test,
-            y_pred_1d[T0 : T0 + len(tt_test)],
-            color="tab:blue",
-            lw=1.2,
-            label="Pred",
-        )
-
-        # fill ACI intervals
-        plt.fill_between(
-            tt_test,
-            y_pred_1d[T0 : T0 + len(tt_test)] - aci_upper,
-            y_pred_1d[T0 : T0 + len(tt_test)] + aci_upper,
-            color="orange",
-            alpha=0.30,
-            label="ACI/AgACI interval",
-        )
-
-        plt.title(
-            f"{dataname}: Pred vs True with ACI intervals (dim={target_dim}), coverage={coverage:.3f}, width={width:.3f}"
-        )
-        plt.legend(loc="upper left")
-        plt.tight_layout()
-        plt.show()
-
-        fig_dir = os.path.join("figures", "aci_results")
-        os.makedirs(fig_dir, exist_ok=True)
-
-        plt.savefig(
-            os.path.join(fig_dir, f"{dataname}_aci_plot_dim{target_dim}.png"),
-            dpi=200,
-            bbox_inches="tight",
-        )
-
-    else:
-        print("[INFO] No ACI intervals provided; skipping ACI layer plotting.")
-
-    # ====== optionally: draw regime heatmap ======
-    if forecast_d_MC_argmax is not None:
-        try:
-            cmap_states = plt.get_cmap("RdBu", d_dim if d_dim is not None else 2)
-            plt.figure(figsize=(10, 1.8))
-            sns.heatmap(
-                forecast_d_MC_argmax.reshape(1, -1),
-                linewidth=0,
-                cbar=False,
-                alpha=1,
-                cmap=cmap_states,
-                vmin=0,
-                vmax=(d_dim - 1 if d_dim is not None else 1),
-            )
-            plt.title("{} DS³M discrete states (regime)".format(dataname))
-            plt.yticks([])
-            plt.xlabel("time")
-            plt.tight_layout()
-            plt.show()
-
-            fig_dir = os.path.join("figures", "regime_heatmap")
-            plt.savefig(
-                os.path.join(fig_dir, f"{dataname}_regime_heatmap.png"),
-                dpi=200,
-                bbox_inches="tight",
-            )
-            print(f"[FIG] Saved regime heatmap to {fig_dir}/regime_heatmap.png")
-        except Exception as e:
-            print(f"[WARN] Plot regime heatmap failed: {e}")
-
-
-def evaluate_intervals(y_true, y_pred, lower, upper, alpha=0.1, window=50):
-    """
-    y_true, y_pred, lower, upper: shape (T,)
-    alpha: target mis-coverage
-    window: rolling coverage window size
-
-    """
-    y_true = np.asarray(y_true).ravel()
-    y_pred = np.asarray(y_pred).ravel()
-    lower = np.asarray(lower).ravel()
-    upper = np.asarray(upper).ravel()
-    T = len(y_true)
-
-    covered = (y_true >= lower) & (y_true <= upper)
-    picp = covered.mean()  # Prediction Interval Coverage Probability
-    ace = abs(picp - (1 - alpha))  # Absolute Coverage Error
-    width = np.mean(upper - lower)
-    width_med = np.median(upper - lower)
-
-    # Interval Score（Gneiting & Raftery, 2007）
-    # ISα = (U-L) + (2/α)*(L - y)+ + (2/α)*(y - U)+
-    over_lower = np.maximum(0.0, lower - y_true)  # (L - y)+
-    over_upper = np.maximum(0.0, y_true - upper)  # (y - U)+
-    interval_score = np.mean(
-        (upper - lower) + (2.0 / alpha) * over_lower + (2.0 / alpha) * over_upper
-    )
-
-    # rolling coverage
-    if T >= window:
-        rc = (
-            np.convolve(
-                covered.astype(float), np.ones(window, dtype=float), mode="valid"
-            )
-            / window
-        )
-    else:
-        rc = np.array([])
-
-    non_cov = (~covered).astype(int)
-    max_streak = 0
-    curr = 0
-    for v in non_cov:
-        if v == 1:
-            curr += 1
-            max_streak = max(max_streak, curr)
-        else:
-            curr = 0
-
-    return {
-        "PICP": picp,
-        "ACE": ace,
-        "Width_mean": width,
-        "Width_median": width_med,
-        "IntervalScore": interval_score,
-        "RollingCoverage": rc,  # 一段数列可选择绘出来
-        "MaxNonCoverageStreak": max_streak,
-    }
